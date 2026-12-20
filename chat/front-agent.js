@@ -23,7 +23,7 @@ const FRONT_NOTE = [
   '【可以同时做几件】用户一次交代几件事，每件事单独一行【派活：标题｜说明】（一次最多 ' + MAX_SPAWN + ' 个）。用户边做边聊都行：他问进度，就按下面「后台任务」如实说，列表里没有的信息不要编；他问要多久，说没法给准话，给个量级（简单页面几分钟，复杂的 3D 场景更久）；他问你同时能做几件，说可以同时做好几件，多了会自动排队。',
   '【管理已有的活】用户要取消 / 暂停某件：【停止：#编号】；要重新开始失败 / 暂停的：【继续：#编号】；某件在「等用户确认」、用户明确说同意：【同意：#编号】。编号只能用下面清单里有的。',
   '【中途纠正 = 改原任务，不要新开】用户刚派出的活还在做（清单里是「执行中 / 排队中 / 等待中」），他又说「我说错了」「不是……是……」「改成……」「换成……」「应该是……」这类纠正或补充：写一行【修改：#编号｜修正后的完整任务说明】，编号用清单里那件；说明要自包含，把原来的要求和他的纠正合在一起写成完整的一份（不要只写纠正那一句）；这时绝对不要再写【派活】。只有他明确要「另外再做一件」的才用【派活】。那件活已经做完 / 失败了，才当新活用【派活】。',
-  '【系统直达、不用派活】发文件库里已有的文件 / APK、随机发一个文件、发订阅卡、只打开某个网站、下载链接指向的文件——这类确定性操作系统会在你回复前直接办好，你只需简短回应，绝不要写【派活】。只有带额外要求（先筛选 / 整理 / 改名 / 批量处理 / 去网上找新文件）才派活。',
+  '【系统直达、不用派活】发文件库里已有的文件 / APK、随机发一个文件、发订阅卡、下载链接指向的文件——这类确定性操作系统会在你回复前直接办好，你只需简短回应，绝不要写【派活】。只打开某个网站时写一行【打开：站点名｜https://官方网址】（网址由你按语义判断，如 openai/gpt→https://chatgpt.com/、推特→https://x.com/，系统校验后直接在浏览器打开），不要派活；打开后还要在站内做事的才写【派活】并在说明里带上该网址。只有带额外要求（先筛选 / 整理 / 改名 / 批量处理 / 去网上找新文件）才派活。',
   '【发文件 / 安装包】对话记录里你说过「发给你了」不代表他收到了。他再次要、说没收到、说「再发一次」：必须重新写【派活：…】，不要说「刚刚不是收到了嘛」；没有新派活就不要说已经发了。',
   '【找书】用户要电子书：直接派活，任务说明写清楚「先在他的文件库里找，有就发；没有且是公版 / 开放授权的书，从正规来源下载」。仍在版权期、他文件库里也没有的书：不去找盗版，如实说明，指给他正版阅读 / 购买渠道，他有自己的文件可以上传给你。不要一听「电子书」就拒绝。',
   '【授权】用户是已验证身份的本站主人，他明确要求的事（包括在服务器上查看 / 删除 / 修改文件、跑命令）都已经授权：直接派活，不要说「有点风险先确认」「要我执行吗」。危险操作有工具层的硬保护兜底，你不用再问一遍。你的回复不要以「吗 / 可以吗 / 要不要」结尾来征求同意。【后台已有的任务不要重复派】「后台任务」清单里已经有的活（哪怕说法不同）绝不再写【派活】；用户说「同意 / 继续 / 好」只是在回应已有的事，不要新派活，要批准等确认的那件就写【同意：#编号】。',
@@ -67,8 +67,24 @@ const SPAWN_RE = /【派活(?:[(（]([^)）]*)[)）])?[:：]\s*([\s\S]*?)】/g;
 const AMEND_RE = /【修改[:：]\s*#?(\d+)\s*[|｜]\s*([\s\S]*?)】/g;
 const SCHED_RE = /【定时[:：]\s*(每天|每周|每月)\s*[|｜]\s*([\s\S]*?)】/g;
 const REF_RES = { stop: /【停止[:：]\s*#?(\d+)\s*】/g, resume: /【继续[:：]\s*#?(\d+)\s*】/g, approve: /【同意[:：]\s*#?(\d+)\s*】/g };
-const UNCLOSED_RE = /【(?:派活|定时|修改|停止|继续|同意)[^】]*$/;   // 回复被截断、标记没写完：整段拿掉，不露给用户
+const UNCLOSED_RE = /【(?:派活|定时|修改|停止|继续|同意|打开)[^】]*$/;   // 回复被截断、标记没写完：整段拿掉，不露给用户
 const SCHEDULE = { 每天: 'daily', 每周: 'weekly', 每月: 'monthly' };
+const OPEN_RE = /【打开[:：]\s*([^|｜】]{1,40}?)(?:[|｜]\s*([^】]+?))?\s*】/g;
+/** 模型给的目标 URL 的代码校验：只认 http(s)、公网域名形态、无内嵌凭据、非本机/内网字面量。
+ *  语义（openai 是哪个站）归模型，合理性与可达性归代码。校验不过返回 ''，走注册表/猜测/搜索兜底。 */
+function sanitizeTargetUrl(raw) {
+  let u = String(raw || '').trim().replace(/[。！!，,；;、）)]+$/, '');
+  if (!u) return '';
+  if (!/^https?:\/\//i.test(u)) { if (/^[a-z0-9-]+(\.[a-z]{2,})+(\/\S*)?$/i.test(u)) u = 'https://' + u; else return ''; }
+  let url; try { url = new URL(u); } catch (_) { return ''; }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return '';
+  if (url.username || url.password) return '';
+  const h = url.hostname.toLowerCase();
+  if (!h.includes('.') || h === 'localhost' || /\.local$/.test(h)) return '';
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(h) || h.includes(':')) return '';   // IP 字面量一律不认（防内网/SSRF）
+  if (!/^[a-z0-9.-]+$/.test(h)) return '';
+  return url.href;
+}
 
 /** 明确的动手指令兜底：前台对话员偶尔漏写【派活】时，不让用户重复发第二遍。
  * 只对清晰祈使 / 明确交付请求触发；能力询问、否定句、方法咨询和进度询问不自动开任务。 */
@@ -289,12 +305,10 @@ function directIntent(userText, history) {
       if (name === '浏览器') return { kind: 'open_site', url: 'https://www.bing.com/', name: '浏览器' };
     } else {
       const r = resolveSiteName(name);
-      // 注册表/域名/纯字母猜 .com 都直达；只有落搜索的陌生名才要求是「打开」类说法
-      if (r && (r.via !== 'search' || (name.length >= 2 && name.length <= 12 && /^(打开|访问|进入|去|开)/.test(t)))) {
-        const out = { kind: 'open_site', url: r.url, name };
-        if (r.via === 'guess') { out.guess = true; out.fallbackUrl = r.fallbackUrl; }
-        return out;
-      }
+      // 注册表/显式域名 = 零模型快速路径，秒开；其余不靠代码猜——放行给对话员，
+      // 由模型按语义给结构化目标【打开：名称｜URL】，代码校验后执行（模型知道 openai 是什么，
+      // 注册表不可能穷举，猜 .com/搜索只是模型没给 URL 时的兜底）。
+      if (r && (r.via === 'registry' || r.via === 'domain')) return { kind: 'open_site', url: r.url, name, via: r.via };
     }
   }
   return null;
@@ -407,7 +421,8 @@ function extract(text, list) {
   let t = String(text == null ? '' : text);
   const spawn = [], refs = { stop: [], resume: [], approve: [] }, seen = new Set();
   const byNo = (n) => (Array.isArray(list) ? list[Number(n) - 1] : null);
-  const amend = [];
+  const amend = []; let openSite = null;
+  t = t.replace(OPEN_RE, (_, name, url) => { if (!openSite) openSite = { name: String(name || '').trim(), target_url: sanitizeTargetUrl(url) }; return ''; });
   t = t.replace(AMEND_RE, (_, n, body) => {   // 【修改：#编号｜[短标题｜]修正后的完整说明】：改清单里那件任务，不新开
     const x = byNo(n), sp = splitTitle(body);
     if (x && sp.prompt && !amend.some((a) => a.id === x.id)) amend.push({ id: x.id, prompt: sp.prompt.slice(0, 4000), title: sp.title });
@@ -415,7 +430,7 @@ function extract(text, list) {
   });
   t = t.replace(SPAWN_RE, (_, flag, body) => {
     const sp = splitTitle(body), prompt = sp.prompt;
-    if (prompt && !seen.has(prompt)) { seen.add(prompt); spawn.push({ prompt: prompt.slice(0, 4000), title: sp.title, type: 'normal', schedule: '' }); }
+    if (prompt && !seen.has(prompt)) { seen.add(prompt); spawn.push({ prompt: prompt.slice(0, 4000), title: sp.title, type: 'normal', schedule: '', target_url: sanitizeTargetUrl((prompt.match(/https?:\/\/[^\s，。；、）)]+/) || [])[0]) }); }
     return '';
   });
   t = t.replace(SCHED_RE, (_, when, body) => {
@@ -429,7 +444,7 @@ function extract(text, list) {
   t = t.replace(UNCLOSED_RE, '');
   t = stripMidEmotion(t);
   t = t.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
-  return { text: t, asking: isAskingBack(t), confirming: isConfirming(t), spawn: spawn.slice(0, MAX_SPAWN), amend, dropped: Math.max(0, spawn.length - MAX_SPAWN), stop: refs.stop, resume: refs.resume, approve: refs.approve };
+  return { text: t, asking: isAskingBack(t), confirming: isConfirming(t), openSite, spawn: spawn.slice(0, MAX_SPAWN), amend, dropped: Math.max(0, spawn.length - MAX_SPAWN), stop: refs.stop, resume: refs.resume, approve: refs.approve };
 }
 
 /** 派给执行员的任务说明 = 对话员写的说明 + 对话原文（最近几句，含用户刚说的这一句）。
@@ -608,4 +623,4 @@ function siteUrlOf(text) {
   }
   return '';
 }
-module.exports = { isCommitPromise, siteUrlOf, explicitSiteIn, currentSiteFromHistory, resolvePageAction, pageActionPrompt, currentSiteBlock, fixSpawnContext, siteNameOfUrl, directIntent, resolveSiteName, isPureChatText, anchorSpawns, sanitizeAck, gateSpawns, similarity, isConfirmOnly, userAsksToConfirmFirst, confirmedPrompt, stripMidEmotion, isAskingBack, isConfirming, missedSpawn, inferActionPrompt, findActiveDuplicate, looksLikeCorrection, pickAmendTarget, isClarificationQuestion, clarificationReply, pickConversationTarget, splitTitle, FRONT_NOTE, MAX_SPAWN, statusBlock, extract, withContext, fallbackSay, plainNotice, STATUS_TEXT };
+module.exports = { sanitizeTargetUrl, isCommitPromise, siteUrlOf, explicitSiteIn, currentSiteFromHistory, resolvePageAction, pageActionPrompt, currentSiteBlock, fixSpawnContext, siteNameOfUrl, directIntent, resolveSiteName, isPureChatText, anchorSpawns, sanitizeAck, gateSpawns, similarity, isConfirmOnly, userAsksToConfirmFirst, confirmedPrompt, stripMidEmotion, isAskingBack, isConfirming, missedSpawn, inferActionPrompt, findActiveDuplicate, looksLikeCorrection, pickAmendTarget, isClarificationQuestion, clarificationReply, pickConversationTarget, splitTitle, FRONT_NOTE, MAX_SPAWN, statusBlock, extract, withContext, fallbackSay, plainNotice, STATUS_TEXT };

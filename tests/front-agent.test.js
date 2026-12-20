@@ -222,12 +222,12 @@ test('派活关口：换个说法重复派同一件事 → 并入已有任务；
 });
 
 test('确定性直达：「查一下GitHub」这类没说查什么的已知站走 open_site，不派任务', () => {
-  assert.deepEqual(fa.directIntent('查一下GitHub'), { kind: 'open_site', url: 'https://github.com/', name: 'GitHub' });
+  assert.deepEqual(fa.directIntent('查一下GitHub'), { kind: 'open_site', url: 'https://github.com/', name: 'GitHub', via: 'registry' });
   assert.equal(fa.directIntent('看一下小红书').kind, 'open_site');
   assert.equal(fa.directIntent('查看知乎').kind, 'open_site');
-  assert.deepEqual(fa.directIntent('打开X网站'), { kind: 'open_site', url: 'https://x.com/', name: 'X' });
+  assert.deepEqual(fa.directIntent('打开X网站'), { kind: 'open_site', url: 'https://x.com/', name: 'X', via: 'registry' });
   assert.equal(fa.directIntent('打开Instagram').kind, 'open_site');
-  assert.deepEqual(fa.directIntent('打开微软'), { kind: 'open_site', url: 'https://www.microsoft.com/', name: '微软' });
+  assert.deepEqual(fa.directIntent('打开微软'), { kind: 'open_site', url: 'https://www.microsoft.com/', name: '微软', via: 'registry' });
   assert.equal(fa.directIntent('打开苹果').kind, 'open_site');
   assert.equal(fa.directIntent('打开美团').kind, 'open_site');
   assert.equal(fa.directIntent('查一下GitHub上热门的AI项目'), null, '带具体目标的不直达，照旧派活');
@@ -323,8 +323,8 @@ console.log('front-agent commit-promise tests passed');
 console.log("front-agent current-site tests passed");
 
 test('站点解析：openai/gpt 直达 ChatGPT，不开搜索页；注册表覆盖常见站', () => {
-  assert.deepEqual(fa.directIntent('打开openai'), { kind: 'open_site', url: 'https://chatgpt.com/', name: 'openai' });
-  assert.deepEqual(fa.directIntent('打开gpt'), { kind: 'open_site', url: 'https://chatgpt.com/', name: 'gpt' });
+  assert.deepEqual(fa.directIntent('打开openai'), { kind: 'open_site', url: 'https://chatgpt.com/', name: 'openai', via: 'registry' });
+  assert.deepEqual(fa.directIntent('打开gpt'), { kind: 'open_site', url: 'https://chatgpt.com/', name: 'gpt', via: 'registry' });
   assert.equal(fa.directIntent('打开ChatGPT').url, 'https://chatgpt.com/');
   assert.equal(fa.directIntent('打开Claude').url, 'https://claude.ai/');
   assert.equal(fa.directIntent('打开gemini').url, 'https://gemini.google.com/');
@@ -336,17 +336,26 @@ test('站点解析：openai/gpt 直达 ChatGPT，不开搜索页；注册表覆�
   assert.equal(fa.directIntent('打开deepseek').url, 'https://chat.deepseek.com/');
   assert.equal(fa.directIntent('打开12306').url, 'https://www.12306.cn/');
 });
-test('站点解析：未知纯字母站名猜 .com 直达并带搜索兜底；中文陌生名才落搜索', () => {
-  const g = fa.directIntent('打开foobarxyz');
-  assert.equal(g.kind, 'open_site');
-  assert.equal(g.url, 'https://foobarxyz.com/');
-  assert.equal(g.guess, true);
-  assert.match(g.fallbackUrl, /bing\.com\/search/);
-  const zh = fa.directIntent('打开某个不存在的站');
-  assert.match(zh.url, /bing\.com\/search/);
-  assert.equal(zh.guess, undefined);
+test('站点解析：注册表是零模型快速路径；未知站不靠代码猜，放行给模型语义解析', () => {
+  assert.equal(fa.directIntent('打开foobarxyz'), null, '未知站放行对话员，由模型给结构化目标');
+  assert.equal(fa.directIntent('打开某个不存在的站'), null);
+  assert.equal(fa.resolveSiteName('foobarxyz').via, 'guess', '猜 .com 只作模型没给 URL 时的兜底');
+  assert.match(fa.resolveSiteName('某个不存在的站').url, /bing\.com\/search/);
   assert.equal(fa.resolveSiteName('example.org').via, 'domain');
   assert.equal(fa.resolveSiteName('openai').via, 'registry');
+});
+test('模型结构化目标：【打开：名称｜URL】解析+代码校验，派活带 target_url', () => {
+  const r = fa.extract('好，打开了。【打开：ChatGPT｜https://chatgpt.com/】', []);
+  assert.deepEqual(r.openSite, { name: 'ChatGPT', target_url: 'https://chatgpt.com/' });
+  assert.equal(r.text, '好，打开了。');
+  assert.equal(fa.extract('【打开：推特｜x.com】', []).openSite.target_url, 'https://x.com/');
+  assert.equal(fa.extract('【打开：某站】', []).openSite.target_url, '', '没给 URL 走兜底解析');
+  assert.equal(fa.sanitizeTargetUrl('https://127.0.0.1:3000/'), '', 'IP 字面量拒绝');
+  assert.equal(fa.sanitizeTargetUrl('http://localhost/admin'), '');
+  assert.equal(fa.sanitizeTargetUrl('javascript:alert(1)'), '');
+  assert.equal(fa.sanitizeTargetUrl('https://user:pass@evil.com/'), '', '内嵌凭据拒绝');
+  const sp = fa.extract('【派活：在X发帖｜打开 https://x.com/ 发一句你好】', []);
+  assert.equal(sp.spawn[0].target_url, 'https://x.com/');
 });
 test('点名站点识别：ASCII 站名按词边界，gpt 不误伤 chatgpt、poe 不误伤 poem', () => {
   assert.equal(fa.explicitSiteIn('使用grok发一句').url, 'https://grok.com/');

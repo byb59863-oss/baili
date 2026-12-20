@@ -5977,6 +5977,36 @@ async function museDispatch(sess, body, rawText, allMessages, museList, model) {
     }
   }
   const sub = String(sess.sub), tasks = [], notes = [];
+  // 模型语义给目标、代码校验执行：【打开：名称｜URL】→ 校验 URL 合理+可达后直接开浏览器推画面。
+  // 模型没给 URL / URL 不可达时才走注册表/.com猜测/搜索兜底（resolveSiteName）。
+  if (ex.openSite && !ex.asking) {
+    const os = ex.openSite;
+    let target = os.target_url || '';
+    if (target && !(await probeGuessedSite(target))) { console.warn('[muse] 模型给的目标不可达，退兜底解析：' + target); target = ''; }
+    if (!target) {
+      const r = frontAgent.resolveSiteName(os.name);
+      if (r) {
+        if (r.via === 'guess' && !(await probeGuessedSite(r.url))) { target = r.fallbackUrl; notes.push('没找到 ' + hostOfUrl(r.url) + '，先给你打开搜索结果。'); }
+        else target = r.url;
+      }
+    }
+    if (target) {
+      try {
+        const emit = (t, d) => { if (typeof body.__emit === 'function') { try { body.__emit(t, d); } catch (_) {} } };
+        const lv = liveViewOf(body.liveView);
+        const opened = await Promise.race([
+          aegntBrowser.preopenLive({ owner: sub, url: target, emit, developer: !!(accessForSession(sess) || {}).developer, view: lv || undefined }),
+          new Promise((r) => setTimeout(() => r(null), 25000)),
+        ]);
+        const finalUrl = opened && opened.finalUrl ? String(opened.finalUrl) : '';
+        const fh = hostOfUrl(finalUrl), th = hostOfUrl(target);
+        currentSiteByOwner.set(sub, { name: frontAgent.siteNameOfUrl(finalUrl || target) || os.name, url: finalUrl && sameSiteHost(fh, th) ? finalUrl : target, at: Date.now() });
+        if (fh && !sameSiteHost(fh, th)) notes.push('打开「' + os.name + '」了，不过它跳转到了 ' + fh + '，画面在上面。');
+        else if (!ex.text) ex.text = '好，已经在浏览器里打开「' + os.name + '」了，画面在上面。';
+        console.log('[muse] 模型目标打开：' + os.name + ' -> ' + target);
+      } catch (e) { console.warn('[muse] 模型目标打开失败：', e.message); notes.push('浏览器没打开成功，你再说一次试试。'); }
+    }
+  }
   const conv = String(body.convId || body.convKey || '').slice(0, 64);
   {   // 统一派活关口：纯确认语不新建、指代已有任务的丢弃、相似任务并入；「先问我」只认用户亲口说的
     const lu = [...(Array.isArray(allMessages) ? allMessages : [])].reverse().find((m) => m && m.role === 'user');
