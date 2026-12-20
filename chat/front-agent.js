@@ -212,7 +212,21 @@ const KIND_WORDS = [
   [/txt|文本文件/i, 'txt', 'txt'],
   [/markdown|\bmd\b/i, 'md', 'md'],
 ];
-const SITE_MAP = { '小红书': 'https://www.xiaohongshu.com/explore', '抖音': 'https://www.douyin.com/', 'b站': 'https://www.bilibili.com/', '哔哩哔哩': 'https://www.bilibili.com/', '知乎': 'https://www.zhihu.com/', '微博': 'https://weibo.com/', '淘宝': 'https://www.taobao.com/', '京东': 'https://www.jd.com/', '百度': 'https://www.baidu.com/', '谷歌': 'https://www.google.com/', 'github': 'https://github.com/', 'youtube': 'https://www.youtube.com/', '油管': 'https://www.youtube.com/', 'claude': 'https://claude.ai/', 'chatgpt': 'https://chatgpt.com/', 'copilot': 'https://copilot.microsoft.com/', 'gemini': 'https://gemini.google.com/', '推特': 'https://x.com/', 'twitter': 'https://x.com/', 'x': 'https://x.com/', 'instagram': 'https://www.instagram.com/', 'facebook': 'https://www.facebook.com/', 'tiktok': 'https://www.tiktok.com/', 'reddit': 'https://www.reddit.com/', '微软': 'https://www.microsoft.com/', 'microsoft': 'https://www.microsoft.com/', '苹果': 'https://www.apple.com/', 'apple': 'https://www.apple.com/', '亚马逊': 'https://www.amazon.com/', 'amazon': 'https://www.amazon.com/', '快手': 'https://www.kuaishou.com/', '豆瓣': 'https://www.douban.com/', '美团': 'https://www.meituan.com/', '拼多多': 'https://www.pinduoduo.com/', '网易': 'https://www.163.com/', '腾讯': 'https://www.tencent.com/', '阿里巴巴': 'https://www.alibaba.com/', '今日头条': 'https://www.toutiao.com/', '头条': 'https://www.toutiao.com/', 'csdn': 'https://www.csdn.net/', '掘金': 'https://juejin.cn/', '必应': 'https://www.bing.com/', 'bing': 'https://www.bing.com/', '维基百科': 'https://zh.wikipedia.org/', 'wikipedia': 'https://www.wikipedia.org/', 'stackoverflow': 'https://stackoverflow.com/', 'grok': 'https://grok.com/', '豆包': 'https://www.doubao.com/chat/', 'deepseek': 'https://chat.deepseek.com/', 'kimi': 'https://www.kimi.com/', '通义': 'https://www.qianwen.com/', 'bilibili': 'https://www.bilibili.com/' };
+const SITE_MAP = { '小红书': 'https://www.xiaohongshu.com/explore', '抖音': 'https://www.douyin.com/', 'b站': 'https://www.bilibili.com/', '哔哩哔哩': 'https://www.bilibili.com/', '知乎': 'https://www.zhihu.com/', '微博': 'https://weibo.com/', '淘宝': 'https://www.taobao.com/', '京东': 'https://www.jd.com/', '百度': 'https://www.baidu.com/', '谷歌': 'https://www.google.com/', 'github': 'https://github.com/', 'youtube': 'https://www.youtube.com/', '油管': 'https://www.youtube.com/', 'claude': 'https://claude.ai/', 'chatgpt': 'https://chatgpt.com/', 'copilot': 'https://copilot.microsoft.com/', 'gemini': 'https://gemini.google.com/', '推特': 'https://x.com/', 'twitter': 'https://x.com/', 'x': 'https://x.com/', 'instagram': 'https://www.instagram.com/', 'facebook': 'https://www.facebook.com/', 'tiktok': 'https://www.tiktok.com/', 'reddit': 'https://www.reddit.com/', '微软': 'https://www.microsoft.com/', 'microsoft': 'https://www.microsoft.com/', '苹果': 'https://www.apple.com/', 'apple': 'https://www.apple.com/', '亚马逊': 'https://www.amazon.com/', 'amazon': 'https://www.amazon.com/', '快手': 'https://www.kuaishou.com/', '豆瓣': 'https://www.douban.com/', '美团': 'https://www.meituan.com/', '拼多多': 'https://www.pinduoduo.com/', '网易': 'https://www.163.com/', '腾讯': 'https://www.tencent.com/', '阿里巴巴': 'https://www.alibaba.com/', '今日头条': 'https://www.toutiao.com/', '头条': 'https://www.toutiao.com/', 'csdn': 'https://www.csdn.net/', '掘金': 'https://juejin.cn/', '必应': 'https://www.bing.com/', 'bing': 'https://www.bing.com/', '维基百科': 'https://zh.wikipedia.org/', 'wikipedia': 'https://www.wikipedia.org/', 'stackoverflow': 'https://stackoverflow.com/', 'grok': 'https://grok.com/', '豆包': 'https://www.doubao.com/chat/', 'deepseek': 'https://chat.deepseek.com/', 'kimi': 'https://www.kimi.com/', '通义': 'https://www.qianwen.com/', 'bilibili': 'https://www.bilibili.com/', 'openai': 'https://chatgpt.com/', 'gpt': 'https://chatgpt.com/', 'perplexity': 'https://www.perplexity.ai/', 'poe': 'https://poe.com/', 'midjourney': 'https://www.midjourney.com/', 'notion': 'https://www.notion.so/', 'figma': 'https://www.figma.com/', 'vercel': 'https://vercel.com/', 'huggingface': 'https://huggingface.co/', 'replicate': 'https://replicate.com/', 'groq': 'https://groq.com/', 'mistral': 'https://mistral.ai/', '文心一言': 'https://yiyan.baidu.com/', '文心': 'https://yiyan.baidu.com/', '智谱': 'https://chatglm.cn/', 'chatglm': 'https://chatglm.cn/', '月之暗面': 'https://www.kimi.com/', '讯飞星火': 'https://xinghuo.xfyun.cn/', '星火': 'https://xinghuo.xfyun.cn/', '腾讯元宝': 'https://yuanbao.tencent.com/', '元宝': 'https://yuanbao.tencent.com/', '夸克': 'https://www.quark.cn/', '海螺': 'https://hailuoai.com/', '天工': 'https://www.tiangong.cn/', '硅基流动': 'https://siliconflow.cn/', 'siliconflow': 'https://siliconflow.cn/', 'rednote': 'https://www.xiaohongshu.com/explore', '闲鱼': 'https://www.goofish.com/', '得物': 'https://www.dewu.com/', '转转': 'https://www.zhuanzhuan.com/', '支付宝': 'https://www.alipay.com/', '微信': 'https://weixin.qq.com/', 'qq': 'https://www.qq.com/', '网易云音乐': 'https://music.163.com/', 'qq音乐': 'https://y.qq.com/', '爱奇艺': 'https://www.iqiyi.com/', '腾讯视频': 'https://v.qq.com/', '优酷': 'https://www.youku.com/', '芒果tv': 'https://www.mgtv.com/', '唯品会': 'https://www.vip.com/', '苏宁': 'https://www.suning.com/', '携程': 'https://www.ctrip.com/', '去哪儿': 'https://www.qunar.com/', '飞猪': 'https://www.fliggy.com/', '12306': 'https://www.12306.cn/', '高德地图': 'https://www.amap.com/', '高德': 'https://www.amap.com/', '百度地图': 'https://map.baidu.com/', '谷歌地图': 'https://maps.google.com/', '大众点评': 'https://www.dianping.com/', '饿了么': 'https://www.ele.me/', '美团外卖': 'https://waimai.meituan.com/', '滴滴': 'https://www.didiglobal.com/', '链家': 'https://www.lianjia.com/', '安居客': 'https://www.anjuke.com/', '58同城': 'https://www.58.com/', 'boss直聘': 'https://www.zhipin.com/', '猎聘': 'https://www.liepin.com/', '斗鱼': 'https://www.douyu.com/', '虎牙': 'https://www.huya.com/', '西瓜视频': 'https://www.ixigua.com/', '搜狐': 'https://www.sohu.com/', '新浪': 'https://www.sina.com.cn/', '凤凰网': 'https://www.ifeng.com/', '36氪': 'https://36kr.com/', '虎嗅': 'https://www.huxiu.com/', '少数派': 'https://sspai.com/', 'sspai': 'https://sspai.com/', 'v2ex': 'https://www.v2ex.com/', '吾爱破解': 'https://www.52pojie.cn/', '什么值得买': 'https://www.smzdm.com/', 'smzdm': 'https://www.smzdm.com/', 'gmail': 'https://mail.google.com/', 'outlook': 'https://outlook.live.com/', 'onedrive': 'https://onedrive.live.com/', 'telegram': 'https://web.telegram.org/', 'whatsapp': 'https://web.whatsapp.com/', 'discord': 'https://discord.com/app', 'spotify': 'https://open.spotify.com/', 'netflix': 'https://www.netflix.com/', 'twitch': 'https://www.twitch.tv/', 'linkedin': 'https://www.linkedin.com/', '领英': 'https://www.linkedin.com/', 'pinterest': 'https://www.pinterest.com/', '币安': 'https://www.binance.com/', 'binance': 'https://www.binance.com/', 'okx': 'https://www.okx.com/', '欧易': 'https://www.okx.com/', '阿里云': 'https://www.aliyun.com/', '腾讯云': 'https://cloud.tencent.com/', '华为云': 'https://www.huaweicloud.com/', '七牛': 'https://www.qiniu.com/', '雨云': 'https://www.rainyun.com/' };
+
+/** 站名解析（结构化，不靠提示词）：注册表命中直达官方域名；本身是域名直达；
+ *  纯字母站名先猜 https://<name>.com 直达（server 侧验证可达，不可达退搜索兜底）；
+ *  其余（中文陌生名等）才落搜索。以前注册表没收录就直接搜索，「打开openai」开了搜索页。 */
+function resolveSiteName(name) {
+  const n = String(name || '').trim();
+  if (!n) return null;
+  const hit = SITE_MAP[n.toLowerCase()] || SITE_MAP[n];
+  if (hit) return { url: hit, name: n, via: 'registry' };
+  if (/^[a-z0-9-]+(\.[a-z]{2,})+$/i.test(n)) return { url: 'https://' + n.toLowerCase() + '/', name: n, via: 'domain' };
+  const search = 'https://www.bing.com/search?q=' + encodeURIComponent(n + ' 官网');
+  if (/^[a-z][a-z0-9-]{1,29}$/i.test(n)) return { url: 'https://' + n.toLowerCase() + '.com/', name: n, via: 'guess', fallbackUrl: search };
+  return { url: search, name: n, via: 'search' };
+}
 function directIntent(userText, history) {
   const t = stripEmo(userText).replace(/\s+/g, ' ').trim();
   if (!t || t.length > 300) return null;
@@ -270,15 +284,17 @@ function directIntent(userText, history) {
   // 整步重试 3 次烧 17 万 token 后失败）
   const openM = t.match(/^(?:打开|访问|进入|去|开|查一下|看一下|查看|看看|查|看)\s*([A-Za-z0-9\u4e00-\u9fff.\-]{1,30}?)(?:网站|网页|官网)?[。！!~～\s]*$/);
   if (openM) {
-    const name = openM[1].trim(), hit = SITE_MAP[name.toLowerCase()] || SITE_MAP[name];
-    if (hit) return { kind: 'open_site', url: hit, name };
+    const name = openM[1].trim();
     if (/^(浏览器|文件|设置|任务|控制台|工作台|对话|主页|首页)$/.test(name)) {
       if (name === '浏览器') return { kind: 'open_site', url: 'https://www.bing.com/', name: '浏览器' };
-    } else if (/^[a-z0-9-]+(\.[a-z]{2,})+$/i.test(name)) {
-      return { kind: 'open_site', url: 'https://' + name.toLowerCase() + '/', name };
-    } else if (name.length >= 2 && name.length <= 12 && /^(打开|访问|进入|去|开)/.test(t)) {
-      // 未知站点也直接开浏览器导航（先到搜索结果），不发链接卡片让用户自己点
-      return { kind: 'open_site', url: 'https://www.bing.com/search?q=' + encodeURIComponent(name + ' 官网'), name };
+    } else {
+      const r = resolveSiteName(name);
+      // 注册表/域名/纯字母猜 .com 都直达；只有落搜索的陌生名才要求是「打开」类说法
+      if (r && (r.via !== 'search' || (name.length >= 2 && name.length <= 12 && /^(打开|访问|进入|去|开)/.test(t)))) {
+        const out = { kind: 'open_site', url: r.url, name };
+        if (r.via === 'guess') { out.guess = true; out.fallbackUrl = r.fallbackUrl; }
+        return out;
+      }
     }
   }
   return null;
@@ -503,7 +519,10 @@ if (um) return siteOf(siteNameOfUrl(um[0]), um[0]);
 const low = t.toLowerCase();
 for (const name of Object.keys(SITE_MAP).sort((a, b) => b.length - a.length)) {
 if (name === 'x') { if (/(?:^|[^a-z])x(?:[^a-z]|$)/i.test(t)) return siteOf('X', SITE_MAP.x); continue;}
-if (low.includes(name.toLowerCase())) return siteOf(name === 'claude'? 'Claude': name === 'grok'? 'Grok': name === 'chatgpt'? 'ChatGPT': name === 'github'? 'GitHub': name === 'gemini'? 'Gemini': name === 'copilot'? 'Copilot': name === 'deepseek'? 'DeepSeek': name, SITE_MAP[name]);
+const hitName = /^[a-z0-9-]+$/i.test(name)
+? new RegExp('(?:^|[^a-z0-9-])' + name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?:[^a-z0-9-]|$)', 'i').test(t)
+: low.includes(name.toLowerCase());
+if (hitName) return siteOf(name === 'claude'? 'Claude': name === 'grok'? 'Grok': name === 'chatgpt' || name === 'openai' || name === 'gpt'? 'ChatGPT': name === 'github'? 'GitHub': name === 'gemini'? 'Gemini': name === 'copilot'? 'Copilot': name === 'deepseek'? 'DeepSeek': name, SITE_MAP[name]);
 }
 return null;
 }
@@ -589,4 +608,4 @@ function siteUrlOf(text) {
   }
   return '';
 }
-module.exports = { isCommitPromise, siteUrlOf, explicitSiteIn, currentSiteFromHistory, resolvePageAction, pageActionPrompt, currentSiteBlock, fixSpawnContext, siteNameOfUrl, directIntent, isPureChatText, anchorSpawns, sanitizeAck, gateSpawns, similarity, isConfirmOnly, userAsksToConfirmFirst, confirmedPrompt, stripMidEmotion, isAskingBack, isConfirming, missedSpawn, inferActionPrompt, findActiveDuplicate, looksLikeCorrection, pickAmendTarget, isClarificationQuestion, clarificationReply, pickConversationTarget, splitTitle, FRONT_NOTE, MAX_SPAWN, statusBlock, extract, withContext, fallbackSay, plainNotice, STATUS_TEXT };
+module.exports = { isCommitPromise, siteUrlOf, explicitSiteIn, currentSiteFromHistory, resolvePageAction, pageActionPrompt, currentSiteBlock, fixSpawnContext, siteNameOfUrl, directIntent, resolveSiteName, isPureChatText, anchorSpawns, sanitizeAck, gateSpawns, similarity, isConfirmOnly, userAsksToConfirmFirst, confirmedPrompt, stripMidEmotion, isAskingBack, isConfirming, missedSpawn, inferActionPrompt, findActiveDuplicate, looksLikeCorrection, pickAmendTarget, isClarificationQuestion, clarificationReply, pickConversationTarget, splitTitle, FRONT_NOTE, MAX_SPAWN, statusBlock, extract, withContext, fallbackSay, plainNotice, STATUS_TEXT };

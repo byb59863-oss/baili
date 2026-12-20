@@ -321,3 +321,35 @@ console.log('front-agent commit-promise tests passed');
   assert.equal(fa.siteNameOfUrl("https://claude.ai/chat/1"), "Claude");
 }
 console.log("front-agent current-site tests passed");
+
+test('站点解析：openai/gpt 直达 ChatGPT，不开搜索页；注册表覆盖常见站', () => {
+  assert.deepEqual(fa.directIntent('打开openai'), { kind: 'open_site', url: 'https://chatgpt.com/', name: 'openai' });
+  assert.deepEqual(fa.directIntent('打开gpt'), { kind: 'open_site', url: 'https://chatgpt.com/', name: 'gpt' });
+  assert.equal(fa.directIntent('打开ChatGPT').url, 'https://chatgpt.com/');
+  assert.equal(fa.directIntent('打开Claude').url, 'https://claude.ai/');
+  assert.equal(fa.directIntent('打开gemini').url, 'https://gemini.google.com/');
+  assert.equal(fa.directIntent('打开grok').url, 'https://grok.com/');
+  assert.equal(fa.directIntent('打开闲鱼').url, 'https://www.goofish.com/');
+  assert.equal(fa.directIntent('打开豆包').url, 'https://www.doubao.com/chat/');
+  assert.equal(fa.directIntent('打开kimi').url, 'https://www.kimi.com/');
+  assert.equal(fa.directIntent('打开通义').url, 'https://www.qianwen.com/');
+  assert.equal(fa.directIntent('打开deepseek').url, 'https://chat.deepseek.com/');
+  assert.equal(fa.directIntent('打开12306').url, 'https://www.12306.cn/');
+});
+test('站点解析：未知纯字母站名猜 .com 直达并带搜索兜底；中文陌生名才落搜索', () => {
+  const g = fa.directIntent('打开foobarxyz');
+  assert.equal(g.kind, 'open_site');
+  assert.equal(g.url, 'https://foobarxyz.com/');
+  assert.equal(g.guess, true);
+  assert.match(g.fallbackUrl, /bing\.com\/search/);
+  const zh = fa.directIntent('打开某个不存在的站');
+  assert.match(zh.url, /bing\.com\/search/);
+  assert.equal(zh.guess, undefined);
+  assert.equal(fa.resolveSiteName('example.org').via, 'domain');
+  assert.equal(fa.resolveSiteName('openai').via, 'registry');
+});
+test('点名站点识别：ASCII 站名按词边界，gpt 不误伤 chatgpt、poe 不误伤 poem', () => {
+  assert.equal(fa.explicitSiteIn('使用grok发一句').url, 'https://grok.com/');
+  assert.equal(fa.explicitSiteIn('在openai里发').name, 'ChatGPT');
+  assert.equal(fa.explicitSiteIn('发一首poem给我'), null);
+});

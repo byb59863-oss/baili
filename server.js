@@ -61,6 +61,25 @@ function currentSiteOf(owner, history) {
   if (st && Date.now() - st.at < 2 * 3600000) return { name: st.name, url: st.url };
   return frontAgent.currentSiteFromHistory(history);
 }
+function hostOfUrl(u) { try { return new URL(String(u)).hostname.replace(/^www\./, '').toLowerCase(); } catch (_) { return ''; } }
+function sameSiteHost(a, b) { return !!a && !!b && (a === b || a.endsWith('.' + b) || b.endsWith('.' + a)); }
+/** 猜的 .com 域名先验证可达：DNS 必须解析到公网（防 SSRF），HTTP 有响应（非 404/410）算可达；
+ *  不可达就退搜索兜底，而不是把用户带到错误页面。 */
+async function probeGuessedSite(url) {
+  const host = hostOfUrl(url);
+  if (!host) return false;
+  try {
+    const addrs = await require('dns').promises.lookup(host, { all: true });
+    const { isDisallowedIp } = require('./core/net-guard');
+    if (!addrs.length || addrs.some((a) => isDisallowedIp(a.address))) return false;
+  } catch (_) { return false; }
+  try {
+    const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 6000);
+    const r = await fetch(url, { method: 'HEAD', redirect: 'follow', signal: ctl.signal, headers: { 'user-agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120 Safari/537.36' } });
+    clearTimeout(tm);
+    return r.status !== 404 && r.status !== 410;
+  } catch (_) { return false; }
+}
 const searchRace = require('./chat/search-race');   // 搜索提速：多个搜索源「对冲」着跑，谁先出结果用谁（不再排队一个个试）
 const frontSearchMod = require('./chat/front-search');   // 对话员的联网搜索：只带 web_search 一个工具，模型自己决定查不查
 const longmem = require('./chat/longmem');   // 长期记忆：跨对话记住偏好/规矩/承诺，开聊注入 + memory_search/memory_save 工具
@@ -3479,18 +3498,34 @@ async function handleChatCore(body) {
               : { text: '下载链接给你了，点卡片就能下。', atts: [{ kind: 'rfile', name: pr.name, url: di.url, size: pr.size || 0, mode: pr.mode === 'frame' ? 'frame' : 'tab', host: String(pr.host || '') }] };
           } catch (e) { console.warn('下载直达钩子探测失败，放行原流程：', e.message); }
         } else if (di.kind === 'open_site') {
-          // 直接用任务浏览器打开并把实时画面推给用户，不再只发链接卡片让用户自己点
+          // 直接用任务浏览器打开并把实时画面推给用户，不再只发链接卡片让用户自己点。
+          // 纯字母站名猜的 .com 先验证可达，不可达退搜索；打开后校验落点域名，不一致如实说明。
+          let target = di.url, guessNote = '';
+          if (di.guess && di.fallbackUrl && !(await probeGuessedSite(di.url))) {
+            target = di.fallbackUrl;
+            guessNote = '没找到 ' + hostOfUrl(di.url) + '，先给你打开搜索结果。';
+          }
           try {
             const lv = liveViewOf(body.liveView);
-            await Promise.race([
-              aegntBrowser.preopenLive({ owner: ownerD, url: di.url, emit: chatEmit, developer: !!access.developer, view: lv || undefined }),
-              new Promise((r) => setTimeout(r, 20000)),
+            const opened = await Promise.race([
+              aegntBrowser.preopenLive({ owner: ownerD, url: target, emit: chatEmit, developer: !!access.developer, view: lv || undefined }),
+              new Promise((r) => setTimeout(() => r(null), 25000)),
             ]);
-            currentSiteByOwner.set(ownerD, { name: frontAgent.siteNameOfUrl(di.url) || di.name, url: di.url, at: Date.now() });
-            done = { text: '好，已经在浏览器里打开「' + di.name + '」了，画面在上面。', atts: [] };
+            const finalUrl = opened && opened.finalUrl ? String(opened.finalUrl) : '';
+            const finalHost = hostOfUrl(finalUrl), targetHost = hostOfUrl(target);
+            const landedSearch = /bing\.com\/search|google\.[a-z.]+\/search/i.test(finalUrl);
+            if (guessNote) {
+              done = { text: guessNote + '画面在上面。', atts: [] };
+            } else if (finalHost && !sameSiteHost(finalHost, targetHost) && (di.guess || landedSearch)) {
+              currentSiteByOwner.set(ownerD, { name: frontAgent.siteNameOfUrl(finalUrl) || finalHost, url: finalUrl, at: Date.now() });
+              done = { text: '好，打开「' + di.name + '」了，不过它跳转到了 ' + finalHost + '，画面在上面。', atts: [] };
+            } else {
+              currentSiteByOwner.set(ownerD, { name: frontAgent.siteNameOfUrl(target) || di.name, url: finalUrl && sameSiteHost(finalHost, targetHost) ? finalUrl : target, at: Date.now() });
+              done = { text: '好，已经在浏览器里打开「' + di.name + '」了，画面在上面。', atts: [] };
+            }
           } catch (e) {
             console.warn('open_site 浏览器打开失败，退回卡片：', e.message);
-            done = { text: '浏览器没打开成功，先把链接给你，点下面就能打开「' + di.name + '」。', atts: [{ kind: 'card', title: di.name, subtitle: di.url, body: '', tip: '', client: '', buttons: [{ label: '打开', action: 'open', value: di.url, primary: true }] }] };
+            done = { text: '浏览器没打开成功，先把链接给你，点下面就能打开「' + di.name + '」。', atts: [{ kind: 'card', title: di.name, subtitle: target, body: '', tip: '', client: '', buttons: [{ label: '打开', action: 'open', value: target, primary: true }] }] };
           }
         } else if (di.kind === 'vpn_card' && vpn.canUse(sess, !!access.developer)) {
           const st = { artifacts: [] };
