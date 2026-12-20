@@ -171,9 +171,9 @@ if (/MicroMessenger/i.test(navigator.userAgent)) {
   .vp-row button { border: 0; background: none; color: #fff; width: 32px; height: 30px; padding: 0; display: flex; align-items: center; justify-content: center; cursor: pointer; }
   .vp-row svg { width: 20px; height: 20px; fill: #fff; }
   .vp-seek { width: 100%; height: 16px; margin: 0 0 2px; accent-color: #fff; background: none; display: block; }
-  .vp-menu { position: absolute; right: 8px; bottom: 56px; min-width: 150px; background: #fff; color: #111; border-radius: 8px; box-shadow: 0 4px 18px rgba(0,0,0,.35); overflow: hidden; z-index: 3; }
-  .vp-menu div { display: flex; align-items: center; gap: 12px; padding: 12px 14px; font-size: 14px; white-space: nowrap; cursor: pointer; }
-  .vp-menu div:active { background: #e6e6e6; }
+  .vp-menu { position: absolute; right: 8px; bottom: 56px; min-width: 168px; padding: 6px; background: rgba(255,255,255,.97); color: #1c1c1e; border-radius: 16px; box-shadow: 0 10px 32px rgba(0,0,0,.2), 0 0 0 .5px rgba(0,0,0,.06); z-index: 3; }
+  .vp-menu div { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 12px; border-radius: 11px; font-size: 14.5px; white-space: nowrap; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  .vp-menu div:active { background: rgba(0,0,0,.06); }
   .vp-menu svg { width: 20px; height: 20px; flex: none; fill: #333; }
   .vp-menu em { font-style: normal; margin-left: auto; padding-left: 12px; color: #777; font-size: 13px; }
   .vp-menu .on em { color: #a64fd6; font-weight: 700; }
@@ -531,9 +531,9 @@ if (/MicroMessenger/i.test(navigator.userAgent)) {
   /* 提示条：固定在顶部（原来在屏幕正中，会盖住登录卡片和正文里的关键按钮） */
   #toast {
     position: fixed; z-index: 80; left: 50%; top: calc(70px + env(safe-area-inset-top)); max-width: 80vw;
-    transform: translate(-50%, -10px); padding: 12px 20px; border-radius: 22px;
-    background: rgba(40,40,40,.92); color: #fff; font-size: 15px; text-align: center;
-    box-shadow: 0 10px 30px rgba(0,0,0,.22);
+    transform: translate(-50%, -8px); padding: 9px 16px; border-radius: 999px;
+    background: rgba(28,28,30,.92); color: #fff; font-size: 14px; line-height: 1.35; text-align: center;
+    box-shadow: 0 8px 24px rgba(0,0,0,.18);
     opacity: 0; pointer-events: none; transition: opacity .22s ease, transform .22s ease;
   }
   #toast.show { opacity: 1; transform: translate(-50%, 0); }
@@ -712,16 +712,16 @@ if (/MicroMessenger/i.test(navigator.userAgent)) {
   .aegnt-repair-log { margin-top:9px; padding:10px 11px; border-radius:14px; background:#fbf5fd; border:1px solid rgba(196,92,230,.18); color:#71457c; font-size:11px; line-height:1.55; }
   .aegnt-repair-log h4 { margin:0 0 5px; color:var(--pink); font-size:12px; }
   /* HTML / 文本 / JSON 工具产物卡片 */
-  .aegnt-artifact { margin:10px 0; border:1px solid rgba(0,0,0,.08); border-radius:16px; overflow:hidden; background:#fff; }
-  .aegnt-artifact-head { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:10px 12px; background:linear-gradient(180deg,#fbf5fd,#f7f7f8); border-bottom:1px solid rgba(0,0,0,.06); }
+  .aegnt-artifact { margin:8px 0; border:1px solid rgba(0,0,0,.06); border-radius:20px; overflow:hidden; background:#fff; box-shadow:0 1px 2px rgba(0,0,0,.04); }
+  .aegnt-artifact-head { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:12px 14px; background:#fff; border-bottom:1px solid rgba(0,0,0,.05); }
   .aegnt-artifact-head > div:first-child { min-width:0; flex:1; }
-  .aegnt-artifact-head b { display:block; font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .aegnt-artifact-head span { display:block; margin-top:2px; color:#888; font-size:10.5px; }
+  .aegnt-artifact-head b { display:block; font-size:14.5px; font-weight:600; color:#1c1c1e; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .aegnt-artifact-head span { display:block; margin-top:2px; color:#8a8a90; font-size:12px; }
   .aegnt-artifact-actions { display:flex; flex:none; gap:6px; align-items:center; }
-  .aegnt-artifact-btn { border:0; border-radius:999px; padding:7px 12px; font-size:11.5px; font-weight:700; cursor:pointer; white-space:nowrap; }
-  .aegnt-artifact-btn.open { background:var(--pink-bg); color:var(--pink); }
-  .aegnt-artifact-btn.dl { background:#f0f0f1; color:#444; }
-  .aegnt-artifact-btn:active { opacity:.85; }
+  .aegnt-artifact-btn { border:0; border-radius:999px; padding:7px 13px; min-height:32px; font-size:13px; font-weight:500; cursor:pointer; white-space:nowrap; -webkit-tap-highlight-color:transparent; }
+  .aegnt-artifact-btn.open { background:rgba(0,0,0,.055); color:#1c1c1e; }
+  .aegnt-artifact-btn.dl { background:rgba(0,0,0,.055); color:#1c1c1e; }
+  .aegnt-artifact-btn:active { background:rgba(0,0,0,.1); }
   .aegnt-artifact-frame { display:block; width:100%; height:min(42vh, 320px); border:0; background:#fafafa; }
   .aegnt-artifact.webcard { width:100%; max-width:100%; }
   .aegnt-artifact.webcard .aegnt-artifact-frame { height:min(62vh, 480px); background:#000; }
@@ -1767,7 +1767,7 @@ ui.search = false;
 function saveUI() { try { localStorage.setItem(UI_STORE, JSON.stringify(ui)); } catch (e) {} }
 // ---- 音色（通义 TTS）：id 要和 server 的 voice 参数一致；加音色就在这里加一行 ----
 const VOICES = [
-  { id: 'qwen:your-cloned-voice-id',   engine: 'qwen', voice: 'your-cloned-voice-id',   name: '白清岚',   desc: '默认音色' },
+  { id: 'qwen:baiqinglan_v3.1',   engine: 'qwen', voice: 'baiqinglan_v3.1',   name: '白清岚',   desc: '默认音色' },
   { id: 'qwen:anyuqing_v3.1',     engine: 'qwen', voice: 'anyuqing_v3.1',     name: '安语晴',   desc: '甜妹音' },
   { id: 'qwen:longanlingxi_v3.1', engine: 'qwen', voice: 'longanlingxi_v3.1', name: '龙安灵希', desc: '可爱甜美音' },
   { id: 'qwen:anruorou_v3.1',     engine: 'qwen', voice: 'anruorou_v3.1',     name: '安若柔',   desc: '气声音' },
@@ -2512,18 +2512,11 @@ async function siteLink(body) {
   try { r = await postJSON('/api/site/publish', body); }
   catch (e) { toast('生成链接失败：' + ((e && e.message) || e), 3200); return; }
   const url = location.origin + r.url;
-  const old = document.getElementById('siteLinkBox'); if (old) old.remove();
-  const el = document.createElement('div'); el.id = 'siteLinkBox';
-  el.style.cssText = 'position:fixed;left:12px;right:12px;bottom:calc(env(safe-area-inset-bottom,0px) + 24px);margin:auto;max-width:520px;z-index:2147483600;padding:14px;border-radius:16px;background:rgba(40,20,50,.96);color:#fff;font-size:13px;box-shadow:0 8px 30px rgba(0,0,0,.3)';
-  const tip = document.createElement('div');
-  tip.textContent = r.tier === 'stash' ? '缓存中，' + new Date(r.expiresAt).toLocaleString() + ' 到期自动删除。在「文件」里移到当前页面就长期有效。' : '已在文件库，链接长期有效；删除文件即下线。';
-  const a = document.createElement('a'); a.href = url; a.target = '_blank'; a.rel = 'noopener'; a.textContent = url; a.style.cssText = 'display:block;color:#e7b3ff;word-break:break-all;margin:8px 0';
-  const mkb = (t, fn) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = t; b.style.cssText = 'border:0;border-radius:999px;padding:6px 16px;margin-right:8px;color:#fff;background:rgba(196,92,230,.75)'; b.onclick = fn; return b; };
-  el.appendChild(tip); el.appendChild(a);
-  el.appendChild(mkb('复制', () => { navigator.clipboard.writeText(url).then(() => toast('已复制'), () => toast('复制失败，请长按链接复制')); }));
-  el.appendChild(mkb('打开', () => window.open(url, '_blank', 'noopener')));
-  el.appendChild(mkb('关闭', () => el.remove()));
-  document.body.appendChild(el);
+  try {
+    if (navigator.clipboard && window.isSecureContext) await navigator.clipboard.writeText(url);
+    else { const ta = document.createElement('textarea'); ta.value = url; ta.style.cssText = 'position:fixed;opacity:0;top:0;left:0'; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove(); }
+    toast(r.tier === 'stash' ? '链接已复制 · 缓存链接，到期失效' : '链接已复制', 2000);
+  } catch (e) { toast('复制失败：' + url, 5000); }
 }
 window.siteLink = siteLink;
 function renderWebCard(f) {
