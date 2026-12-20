@@ -284,3 +284,40 @@ console.log('front-agent continuation tests passed');
   assert.match(fa.plainNotice({ status: 'failed', title: 'x', memo: 'Insufficient Balance' }), /余额不足/);
 }
 console.log('front-agent commit-promise tests passed');
+
+// 当前站点结构化承接：打开Claude后「发一句你好」= 在Claude发，旧话题Grok不覆盖
+{
+  const hist = [
+    { role: "user", content: "使用grok发一句你好" },
+    { role: "assistant", content: "好，我就用 Grok 去发一句「你好」。" },
+    { role: "user", content: "打开Claude" },
+    { role: "assistant", content: "好，已经在浏览器里打开「Claude」了，画面在上面。" },
+  ];
+  assert.deepEqual(fa.currentSiteFromHistory(hist), { name: "Claude", url: "https://claude.ai/" });
+  const act = fa.resolvePageAction("发一句你好", hist, null);
+  assert.equal(act.site.name, "Claude"); assert.equal(act.explicit, false);
+  assert.equal(fa.resolvePageAction("搜一下天气", hist, null).site.name, "Claude");
+  assert.equal(fa.resolvePageAction("点一下发送", hist, null).site.name, "Claude");
+  // 点名别的站以点名为准
+  const ex1 = fa.resolvePageAction("使用grok发一句你好", hist, null);
+  assert.equal(ex1.site.name, "Grok"); assert.equal(ex1.explicit, true);
+  // 发文件给我不是页面指令
+  assert.equal(fa.resolvePageAction("发给我一个文件", hist, null), null);
+  // 模型派成Grok：关口按当前站点改回，回复也改
+  const ex = fa.extract("刚才那句是让我用 Grok 发出去的吧？我去发。【派活：用 Grok 发一句你好｜在 Grok https://grok.com/ 发一句你好】", []);
+  fa.gateSpawns(ex, { list: [], conv: "main", userText: "发一句你好", history: hist });
+  assert.equal(ex.spawn.length, 1);
+  assert.match(ex.spawn[0].title, /Claude/); assert.doesNotMatch(ex.spawn[0].title, /Grok/i);
+  assert.match(ex.spawn[0].prompt, /claude\.ai/); assert.doesNotMatch(ex.spawn[0].prompt, /grok/i);
+  assert.match(ex.text, /Claude/); assert.doesNotMatch(ex.text, /Grok/i);
+  // 打开X后发帖 = X；再打开小红书后发帖 = 小红书（最近打开赢）
+  const histX = [{ role: "user", content: "打开x" }, { role: "assistant", content: "好，已经在浏览器里打开「x」了" }];
+  assert.equal(fa.resolvePageAction("发个帖子", histX, null).site.name, "X");
+  const histXhs = histX.concat([{ role: "user", content: "打开小红书" }, { role: "assistant", content: "好，已经在浏览器里打开「小红书」了" }]);
+  assert.equal(fa.resolvePageAction("发个帖子", histXhs, null).site.name, "小红书");
+  // 浏览器实时状态优先于历史
+  assert.equal(fa.resolvePageAction("发一句你好", hist, { name: "ChatGPT", url: "https://chatgpt.com/" }).site.name, "ChatGPT");
+  assert.match(fa.currentSiteBlock({ name: "Claude", url: "https://claude.ai/" }), /Claude/);
+  assert.equal(fa.siteNameOfUrl("https://claude.ai/chat/1"), "Claude");
+}
+console.log("front-agent current-site tests passed");

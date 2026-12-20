@@ -54,6 +54,13 @@ const foreverJobs = require('./core/forever-jobs');
 const taskStore = require('./task/store');
 const taskEngineLib = require('./task/engine');
 const frontAgent = require('./chat/front-agent');   // 对话员：聊天 + 派活给后台执行员（Muse 式分工）
+const currentSiteByOwner = new Map();   // owner -> {name,url,at}：刚打开的站点（结构化状态）
+function currentSiteOf(owner, history) {
+  try { const ls = aegntLive.byOwner(String(owner)); const u = ls && (ls.url || (ls.page && ls.page.url && ls.page.url())); if (u && /^https?:/i.test(u) && !/bing\.com\/search/i.test(u)) return { name: frontAgent.siteNameOfUrl(u), url: u }; } catch (_) {}
+  const st = currentSiteByOwner.get(String(owner));
+  if (st && Date.now() - st.at < 2 * 3600000) return { name: st.name, url: st.url };
+  return frontAgent.currentSiteFromHistory(history);
+}
 const searchRace = require('./chat/search-race');   // 搜索提速：多个搜索源「对冲」着跑，谁先出结果用谁（不再排队一个个试）
 const frontSearchMod = require('./chat/front-search');   // 对话员的联网搜索：只带 web_search 一个工具，模型自己决定查不查
 const longmem = require('./chat/longmem');   // 长期记忆：跨对话记住偏好/规矩/承诺，开聊注入 + memory_search/memory_save 工具
@@ -3479,6 +3486,7 @@ async function handleChatCore(body) {
               aegntBrowser.preopenLive({ owner: ownerD, url: di.url, emit: chatEmit, developer: !!access.developer, view: lv || undefined }),
               new Promise((r) => setTimeout(r, 20000)),
             ]);
+            currentSiteByOwner.set(ownerD, { name: frontAgent.siteNameOfUrl(di.url) || di.name, url: di.url, at: Date.now() });
             done = { text: '好，已经在浏览器里打开「' + di.name + '」了，画面在上面。', atts: [] };
           } catch (e) {
             console.warn('open_site 浏览器打开失败，退回卡片：', e.message);
@@ -3677,7 +3685,7 @@ async function handleChatCore(body) {
   // 动态内容（当前时间/任务清单）不进 system：system 前缀每分钟变一次，DeepSeek 前缀缓存跨消息全 miss（命中/未命中价差 50 倍）。
   // 拼到最后一条 user 消息末尾，变化的只有末尾几百 token。
   let dynTail = `\n\n【当前时间】现在是北京时间 ${new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false, year: 'numeric', month: 'long', day: 'numeric', weekday: 'long', hour: '2-digit', minute: '2-digit' })}。用户问日期、星期、几点、现在是什么时候，就按这个时间回答，不要自己猜或凭记忆编；其他时候不用特意提。`;
-  if (museFront) { sys += '\n\n' + frontAgent.FRONT_NOTE; dynTail += frontAgent.statusBlock(museList); }
+  if (museFront) { sys += '\n\n' + frontAgent.FRONT_NOTE; dynTail += frontAgent.statusBlock(museList); dynTail += frontAgent.currentSiteBlock(currentSiteOf(sess.sub, allMessages.slice(0, -1))); }
   // 长期记忆注入：静态段（文件没变逐字稳定，不破前缀缓存）。只给开发者 / 有 Agent 权限的账号，各自隔离；
   // 任务拆步骤（__noTools）不带，免得污染结构化输出。普通注册用户不注入、也看不到主人的记忆。
   if (sess && !body.__noTools && (access.developer || (access.permissions && access.permissions.agent))) {
@@ -5919,22 +5927,25 @@ async function museDispatch(sess, body, rawText, allMessages, museList, model) {
     // 它自己同一条里写了【派活】、又在问「要不要 / 确定吗」，也只算「先问我」：任务建出来停在待确认，等用户说同意。
     if (ex.asking) console.log('[muse] 对话员在反问用户，不补派、不按原话自动派发');
     // （已去掉「回复以问号结尾 → 改成先问我」：授权由 gateSpawns 按用户原话决定，不再因为对话员自己的反问卡住任务）
+    const curSite = currentSiteOf(sess.sub, (Array.isArray(allMessages) ? allMessages : []).slice(0, -1));
+    const pageAct = frontAgent.resolvePageAction(lastUser && lastUser.content, (Array.isArray(allMessages) ? allMessages : []).slice(0, -1), curSite);
+    const wrapPage = (txt) => pageAct && !pageAct.explicit ? frontAgent.pageActionPrompt(txt, pageAct.site) : txt;
     const miss = ex.asking ? '' : frontAgent.missedSpawn(ex, ex.text, lastUser && lastUser.content);
     const confirmed = ex.asking ? '' : frontAgent.confirmedPrompt(ex, ex.text, allMessages);   // 用户刚答了「确定」、对话员也答应去做却没写派活：按反问之前那件事补派
     if (confirmed) { ex.spawn.push({ prompt: confirmed.slice(0, 4000), title: '', type: 'normal', schedule: '' }); console.warn('[muse] 用户确认后对话员没写派活，已按确认前的原话补派：' + confirmed.slice(0, 40)); }
-    if (miss) { ex.spawn.push({ prompt: miss.slice(0, 4000), title: '', type: 'normal', schedule: '' }); console.warn('[muse] 对话员答应了却没派活，已按用户原话补派：' + miss.slice(0, 40)); }
+    if (miss) { ex.spawn.push({ prompt: wrapPage(miss).slice(0, 4000), title: pageAct && !pageAct.explicit ? '在' + pageAct.site.name + '执行指令' : '', type: 'normal', schedule: '' }); console.warn('[muse] 对话员答应了却没派活，已按用户原话补派：' + miss.slice(0, 40)); }
     // 更稳的最后一道兜底：明确的制作 / 下载 / 文件 / 浏览器 / 服务器操作命令，
     // 即使前台模型没有承诺、没有写派活标记，也直接交给后台执行员；避免用户重复说“发啊”。
     if (!ex.asking && !ex.spawn.length && !(ex.amend && ex.amend.length) && !ex.stop.length && !ex.resume.length && !ex.approve.length) {
       const direct = frontAgent.inferActionPrompt(lastUser && lastUser.content);
-      if (direct) { ex.spawn.push({ prompt: direct.slice(0, 4000), title: '', type: 'normal', schedule: '' }); console.warn('[muse] 明确执行指令未派活，已按用户原话自动派发：' + direct.slice(0, 60)); }
+      if (direct) { ex.spawn.push({ prompt: wrapPage(direct).slice(0, 4000), title: pageAct && !pageAct.explicit ? '在' + pageAct.site.name + '执行指令' : '', type: 'normal', schedule: '' }); console.warn('[muse] 明确执行指令未派活，已按用户原话自动派发：' + direct.slice(0, 60)); }
     }
   }
   const sub = String(sess.sub), tasks = [], notes = [];
   const conv = String(body.convId || body.convKey || '').slice(0, 64);
   {   // 统一派活关口：纯确认语不新建、指代已有任务的丢弃、相似任务并入；「先问我」只认用户亲口说的
     const lu = [...(Array.isArray(allMessages) ? allMessages : [])].reverse().find((m) => m && m.role === 'user');
-    const g = frontAgent.gateSpawns(ex, { list: museList, conv, userText: lu && lu.content });
+    const g = frontAgent.gateSpawns(ex, { list: museList, conv, userText: lu && lu.content, history: (Array.isArray(allMessages) ? allMessages : []).slice(0, -1), currentSite: currentSiteOf(sess.sub, (Array.isArray(allMessages) ? allMessages : []).slice(0, -1)) });
     if (g.dropped.length || g.approved.length) console.warn('[muse] 派活关口：丢弃/并入 ' + JSON.stringify(g.dropped) + '，批准 ' + JSON.stringify(g.approved));
     const an = frontAgent.anchorSpawns(ex, lu && lu.content);   // 大脑只传令：用户原话钉进任务，不许缩水
     if (an.anchored || an.widened) console.warn('[muse] 派活说明已对齐用户原话：钉入 ' + an.anchored + '，纠正缩水 ' + an.widened);
@@ -5998,7 +6009,7 @@ async function museDispatch(sess, body, rawText, allMessages, museList, model) {
 const lu2=[...(Array.isArray(allMessages)?allMessages:[])].reverse().find((m)=>m&&m.role==='user');
 const userText2=String((lu2&&lu2.content)||'').replace(/^【情绪[:：][^】]*】\s*/,'').trim();
 if(!tasks.length&&!amended.length&&!ex.asking&&frontAgent.isCommitPromise(ex.text)&&userText2.length>=4&&userText2.length<=1500&&!/[?？]\s*$/.test(userText2)&&!frontAgent.isPureChatText(userText2)&&!frontAgent.isConfirmOnly(userText2)){
-try{const id=await taskEngine.create(sub,{prompt:frontAgent.withContext(userText2,allMessages),title:'',type:'normal',schedule:'',model,conv},session,host);tasks.push({id,title:norm(userText2)});console.warn('[muse] 承诺一致性补派：'+userText2.slice(0,60));}
+try{const _pa=frontAgent.resolvePageAction(userText2,(Array.isArray(allMessages)?allMessages:[]).slice(0,-1),currentSiteOf(sess.sub,(Array.isArray(allMessages)?allMessages:[]).slice(0,-1)));const id=await taskEngine.create(sub,{prompt:frontAgent.withContext(_pa&&!_pa.explicit?frontAgent.pageActionPrompt(userText2,_pa.site):userText2,allMessages),title:_pa&&!_pa.explicit?'在'+_pa.site.name+'执行指令':'',type:'normal',schedule:'',model,conv},session,host);tasks.push({id,title:norm(userText2)});console.warn('[muse] 承诺一致性补派：'+userText2.slice(0,60));}
 catch(e){if(e&&e.preflight)blocked.push(e.message);else notes.push('（这件事没能开始：'+(e.statusCode?e.message:'后台任务出错了，请稍后再说一次')+'）');console.warn('[muse] 承诺一致性补派失败：'+e.message);}}}
 if (ex.dropped) notes.push('（一次最多同时开 ' + frontAgent.MAX_SPAWN + ' 件，多出来的 ' + ex.dropped + ' 件你再说一声我接着开）');
   let handled = 0;

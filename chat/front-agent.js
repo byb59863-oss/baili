@@ -155,7 +155,8 @@ function gateSpawns(ex, ctx) {
     ex.spawn.length = 0;
     return out;
   }
-  const mineActive = mine.filter((t) => ACTIVE.includes(t.status) || t.status === 'paused');
+  if (fixSpawnContext(ex, o)) out.dropped.push('site-context-fixed');
+ const mineActive = mine.filter((t) => ACTIVE.includes(t.status) || t.status === 'paused');
   const kept = [];
   for (const sp of ex.spawn) {
     // 对话员自己的说明里都写了「需求待补充」= 对象/目标还没问清：这种活派出去只会让执行员反问用户、
@@ -211,7 +212,7 @@ const KIND_WORDS = [
   [/txt|文本文件/i, 'txt', 'txt'],
   [/markdown|\bmd\b/i, 'md', 'md'],
 ];
-const SITE_MAP = { '小红书': 'https://www.xiaohongshu.com/explore', '抖音': 'https://www.douyin.com/', 'b站': 'https://www.bilibili.com/', '哔哩哔哩': 'https://www.bilibili.com/', '知乎': 'https://www.zhihu.com/', '微博': 'https://weibo.com/', '淘宝': 'https://www.taobao.com/', '京东': 'https://www.jd.com/', '百度': 'https://www.baidu.com/', '谷歌': 'https://www.google.com/', 'github': 'https://github.com/', 'youtube': 'https://www.youtube.com/', '油管': 'https://www.youtube.com/', 'claude': 'https://claude.ai/', 'chatgpt': 'https://chatgpt.com/', 'copilot': 'https://copilot.microsoft.com/', 'gemini': 'https://gemini.google.com/', '推特': 'https://x.com/', 'twitter': 'https://x.com/', 'x': 'https://x.com/', 'instagram': 'https://www.instagram.com/', 'facebook': 'https://www.facebook.com/', 'tiktok': 'https://www.tiktok.com/', 'reddit': 'https://www.reddit.com/', '微软': 'https://www.microsoft.com/', 'microsoft': 'https://www.microsoft.com/', '苹果': 'https://www.apple.com/', 'apple': 'https://www.apple.com/', '亚马逊': 'https://www.amazon.com/', 'amazon': 'https://www.amazon.com/', '快手': 'https://www.kuaishou.com/', '豆瓣': 'https://www.douban.com/', '美团': 'https://www.meituan.com/', '拼多多': 'https://www.pinduoduo.com/', '网易': 'https://www.163.com/', '腾讯': 'https://www.tencent.com/', '阿里巴巴': 'https://www.alibaba.com/', '今日头条': 'https://www.toutiao.com/', '头条': 'https://www.toutiao.com/', 'csdn': 'https://www.csdn.net/', '掘金': 'https://juejin.cn/', '必应': 'https://www.bing.com/', 'bing': 'https://www.bing.com/', '维基百科': 'https://zh.wikipedia.org/', 'wikipedia': 'https://www.wikipedia.org/', 'stackoverflow': 'https://stackoverflow.com/' };
+const SITE_MAP = { '小红书': 'https://www.xiaohongshu.com/explore', '抖音': 'https://www.douyin.com/', 'b站': 'https://www.bilibili.com/', '哔哩哔哩': 'https://www.bilibili.com/', '知乎': 'https://www.zhihu.com/', '微博': 'https://weibo.com/', '淘宝': 'https://www.taobao.com/', '京东': 'https://www.jd.com/', '百度': 'https://www.baidu.com/', '谷歌': 'https://www.google.com/', 'github': 'https://github.com/', 'youtube': 'https://www.youtube.com/', '油管': 'https://www.youtube.com/', 'claude': 'https://claude.ai/', 'chatgpt': 'https://chatgpt.com/', 'copilot': 'https://copilot.microsoft.com/', 'gemini': 'https://gemini.google.com/', '推特': 'https://x.com/', 'twitter': 'https://x.com/', 'x': 'https://x.com/', 'instagram': 'https://www.instagram.com/', 'facebook': 'https://www.facebook.com/', 'tiktok': 'https://www.tiktok.com/', 'reddit': 'https://www.reddit.com/', '微软': 'https://www.microsoft.com/', 'microsoft': 'https://www.microsoft.com/', '苹果': 'https://www.apple.com/', 'apple': 'https://www.apple.com/', '亚马逊': 'https://www.amazon.com/', 'amazon': 'https://www.amazon.com/', '快手': 'https://www.kuaishou.com/', '豆瓣': 'https://www.douban.com/', '美团': 'https://www.meituan.com/', '拼多多': 'https://www.pinduoduo.com/', '网易': 'https://www.163.com/', '腾讯': 'https://www.tencent.com/', '阿里巴巴': 'https://www.alibaba.com/', '今日头条': 'https://www.toutiao.com/', '头条': 'https://www.toutiao.com/', 'csdn': 'https://www.csdn.net/', '掘金': 'https://juejin.cn/', '必应': 'https://www.bing.com/', 'bing': 'https://www.bing.com/', '维基百科': 'https://zh.wikipedia.org/', 'wikipedia': 'https://www.wikipedia.org/', 'stackoverflow': 'https://stackoverflow.com/', 'grok': 'https://grok.com/', '豆包': 'https://www.doubao.com/chat/', 'deepseek': 'https://chat.deepseek.com/', 'kimi': 'https://www.kimi.com/', '通义': 'https://www.qianwen.com/', 'bilibili': 'https://www.bilibili.com/' };
 function directIntent(userText, history) {
   const t = stripEmo(userText).replace(/\s+/g, ' ').trim();
   if (!t || t.length > 300) return null;
@@ -486,6 +487,95 @@ function plainNotice(n) {
 }
 
 
+/* ===== 当前站点 = 程序状态，不是让模型从聊天记录猜 =====
+* 用户刚「打开Claude」接着「发一句你好」，目标站点由代码解析：当前打开的站优先，
+* 更早聊过的话题（Grok）不许覆盖刚切换的上下文。模型只理解内容，站点由代码注入派活。 */
+const SITE_NAMES = { 'claude.ai':'Claude','chatgpt.com':'ChatGPT','grok.com':'Grok','x.com':'X','twitter.com':'X','xiaohongshu.com':'小红书','douyin.com':'抖音','bilibili.com':'B站','github.com':'GitHub','youtube.com':'YouTube','gemini.google.com':'Gemini','copilot.microsoft.com':'Copilot','doubao.com':'豆包','chat.deepseek.com':'DeepSeek','zhihu.com':'知乎','weibo.com':'微博','taobao.com':'淘宝','jd.com':'京东','baidu.com':'百度','google.com':'谷歌','bing.com':'必应','reddit.com':'Reddit','instagram.com':'Instagram','facebook.com':'Facebook','tiktok.com':'TikTok'};
+function siteNameOfUrl(url) {
+try { const h = new URL(String(url)).hostname.replace(/^www\./, ''); return SITE_NAMES[h] || h;} catch (_) { return '';}
+}
+function siteOf(name, url) { return name && url? { name, url}: null;}
+/** 文本里点名了哪个已知站点（明确目标）。x 只认独立字母，避免误伤。 */
+function explicitSiteIn(text) {
+const t = String(text || '');
+const um = t.match(/https?:\/\/[^\s，。；、）)]+/i);
+if (um) return siteOf(siteNameOfUrl(um[0]), um[0]);
+const low = t.toLowerCase();
+for (const name of Object.keys(SITE_MAP).sort((a, b) => b.length - a.length)) {
+if (name === 'x') { if (/(?:^|[^a-z])x(?:[^a-z]|$)/i.test(t)) return siteOf('X', SITE_MAP.x); continue;}
+if (low.includes(name.toLowerCase())) return siteOf(name === 'claude'? 'Claude': name === 'grok'? 'Grok': name === 'chatgpt'? 'ChatGPT': name === 'github'? 'GitHub': name === 'gemini'? 'Gemini': name === 'copilot'? 'Copilot': name === 'deepseek'? 'DeepSeek': name, SITE_MAP[name]);
+}
+return null;
+}
+/** 从历史里找最近一次「打开某站」事件 = 当前操作对象。只认打开动作，
+* 更早的「用Grok发一句」这类话题提及不算当前站点；最近的打开事件赢。 */
+function currentSiteFromHistory(messages) {
+const arr = (Array.isArray(messages)? messages: []).slice(-12).reverse();
+for (const m of arr) {
+const t = stripEmo(m && m.content || '');
+if (!t) continue;
+if (m.role === 'assistant') {
+const am = t.match(/已经在浏览器里打开「([^」]{1,30})」/);
+if (am) { const st = explicitSiteIn(am[1]); if (st) return st;}
+continue;
+}
+if (/^(?:打开|访问|进入|去|开|查一下|看一下|查看|看看)\s*\S{1,30}[。！!~～\s]*$/.test(t)) {
+const di = directIntent(t, []);
+if (di && di.kind === 'open_site') return siteOf(siteNameOfUrl(di.url) || di.name, di.url);
+const st = explicitSiteIn(t); if (st) return st;
+}
+}
+return null;
+}
+/** 短页面指令：没点名站点、动词是页面操作（发/输入/搜/查/点/回复…）→ 目标 = 当前站点。
+* 点名了别的站（使用grok发/在Claude发）以点名为准；发文件给我这类不算页面指令。 */
+const PAGE_ACTION_RE = /^(?:请|麻烦|帮我|替我)?\s*(?:(?:使用|用|在|去)\s*\S{1,20}?(?:上|里)?\s*)?(?:发一句|发一条|发个|发帖|发|发送|输入|打字|搜索|搜一下|搜|查一下|查|问一下|问|提问|回复|评论|点一下|点击|点|刷新|登录|登陆|继续|接着|再发|再问|再搜)/;
+function resolvePageAction(userText, history, currentSite) {
+const t = stripEmo(userText).replace(/\s+/g, ' ').trim();
+if (!t || t.length > 120) return null;
+if (/(发给我|发我|给我发|文件库|随机|下载|订阅|vpn)/i.test(t)) return null;
+if (!PAGE_ACTION_RE.test(t)) return null;
+const explicit = explicitSiteIn(t);
+const site = explicit || currentSite || currentSiteFromHistory(history);
+if (!site) return null;
+return { site, explicit:!!explicit, text: t};
+}
+/** 派活说明的结构化注入：当前站点由代码写死，执行员不用猜、不用从对话原文推断。 */
+function pageActionPrompt(userText, site) {
+  return "[当前站点-系统状态] " + site.name + " " + site.url + "\n[用户指令] " + stripEmo(userText) + "\n在上面这个站点当前打开的页面里执行这条指令（浏览器已停在该站，不要去别的网站，不要从对话原文里猜别的站点）。";
+}
+function currentSiteBlock(site) {
+  return site ? "\n\n[当前浏览器] 停在 " + site.name + "（" + site.url + "）。用户没点名别的站时，短指令默认在这里执行。" : "";
+}
+/** 派活关口纠偏：短指令没点名站点时，派活/回复里出现的别的已知站点名一律改回当前站点，
+* 并把结构化当前站点注入说明。返回是否改过。 */
+function fixSpawnContext(ex, ctx) {
+const o = ctx || {}, user = stripEmo(o.userText);
+const act = resolvePageAction(user, o.history, o.currentSite);
+if (!act || act.explicit) return false;
+const site = act.site;
+let changed = false;
+const others = Object.keys(SITE_MAP).filter((n) => SITE_MAP[n]!== site.url && n.length >= 2);
+const fixText = (v) => {
+let out = String(v || '');
+for (const n of others) {
+const urlRe = new RegExp('https?://[^\\s，。；、）)]*' + SITE_MAP[n].replace(/^https?:\/\//, '').split('/')[0].replace(/\./g, '\\.') + '[^\\s，。；、）)]*', 'gi');
+out = out.replace(urlRe, site.url);
+out = out.replace(new RegExp(n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), site.name);
+}
+return out;
+};
+for (const sp of (ex.spawn || [])) {
+const t0 = sp.title, p0 = sp.prompt;
+sp.title = fixText(sp.title); sp.prompt = fixText(sp.prompt);
+if (!String(sp.prompt).includes('[当前站点')) sp.prompt = pageActionPrompt(user, site) + '\n' + sp.prompt;
+if (sp.title!== t0 || sp.prompt!== p0) changed = true;
+}
+if (ex.text) { const t0 = ex.text; ex.text = fixText(ex.text); if (ex.text!== t0) changed = true;}
+return changed;
+}
+
+
 // 任务预开浏览器用：从任务原话里认出要打开的网址（显式 URL 优先，其次「打开/去/登录+已知站点」）。认不出返回 ''，不预开。
 function siteUrlOf(text) {
   const t = String(text || '');
@@ -499,4 +589,4 @@ function siteUrlOf(text) {
   }
   return '';
 }
-module.exports = { isCommitPromise, siteUrlOf, directIntent, isPureChatText, anchorSpawns, sanitizeAck, gateSpawns, similarity, isConfirmOnly, userAsksToConfirmFirst, confirmedPrompt, stripMidEmotion, isAskingBack, isConfirming, missedSpawn, inferActionPrompt, findActiveDuplicate, looksLikeCorrection, pickAmendTarget, isClarificationQuestion, clarificationReply, pickConversationTarget, splitTitle, FRONT_NOTE, MAX_SPAWN, statusBlock, extract, withContext, fallbackSay, plainNotice, STATUS_TEXT };
+module.exports = { isCommitPromise, siteUrlOf, explicitSiteIn, currentSiteFromHistory, resolvePageAction, pageActionPrompt, currentSiteBlock, fixSpawnContext, siteNameOfUrl, directIntent, isPureChatText, anchorSpawns, sanitizeAck, gateSpawns, similarity, isConfirmOnly, userAsksToConfirmFirst, confirmedPrompt, stripMidEmotion, isAskingBack, isConfirming, missedSpawn, inferActionPrompt, findActiveDuplicate, looksLikeCorrection, pickAmendTarget, isClarificationQuestion, clarificationReply, pickConversationTarget, splitTitle, FRONT_NOTE, MAX_SPAWN, statusBlock, extract, withContext, fallbackSay, plainNotice, STATUS_TEXT };
