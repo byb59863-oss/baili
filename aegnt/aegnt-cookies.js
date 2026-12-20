@@ -43,6 +43,7 @@ function init(dataDir) {
   fs.mkdirSync(dataDir, { recursive: true });
   const envHex = String(process.env.COOKIES_KEY || '').trim();
   if (/^[0-9a-f]{64}$/i.test(envHex)) { MASTER = Buffer.from(envHex, 'hex'); ENV_KEY = true; }
+  else if (envHex) console.error('[cookies] ⚠⚠ COOKIES_KEY 已设置但不是 64 位十六进制（长度 ' + envHex.length + '），已忽略并退回旧密钥——若数据已按新密钥重加密，登录态会全部解不开！请检查 .env 该行是否被其他配置粘连。');
   const keyFile = path.join(dataDir, 'aegntcookies.key');
   let hex = '';
   try { hex = fs.readFileSync(keyFile, 'utf8').trim(); } catch (_) { /* 第一次启动没有密钥文件 */ }
@@ -101,15 +102,23 @@ async function attachDb(pool, table) {
   const up = (k, v) => pool.query(`INSERT INTO ${table} (k, v, updated_at) VALUES (?,?,?) ON DUPLICATE KEY UPDATE v=VALUES(v), updated_at=VALUES(updated_at)`, [k, v, Date.now()]);
   let migrated = 0, merged = 0;
   if (ENV_KEY) {
-    const oldKey = /^[0-9a-f]{64}$/.test(dbHex) ? Buffer.from(dbHex, 'hex') : FILE_KEY;
-    const users = {};
+    const candidates = [];
+    if (/^[0-9a-f]{64}$/.test(dbHex)) candidates.push(Buffer.from(dbHex, 'hex'));
+    if (FILE_KEY && !candidates.some((k) => k.equals(FILE_KEY))) candidates.push(FILE_KEY);
+    const users = {}; let failed = 0;
     for (const r of rows) if (String(r.k).startsWith('u:')) {
-      let v = r.v;
-      if (oldKey && !oldKey.equals(MASTER)) { try { v = encrypt(decrypt(r.v, oldKey)); await up(r.k, v); } catch (_) {} }
+      let v = r.v, done = false;
+      try { decrypt(r.v, MASTER); done = true; } catch (_) { /* 还没迁到新密钥 */ }
+      if (!done) for (const ok of candidates) {
+        if (ok.equals(MASTER)) continue;
+        try { const nv = encrypt(decrypt(r.v, ok)); decrypt(nv, MASTER); v = nv; await up(r.k, v); done = true; break; } catch (_) {}
+      }
+      if (!done) { failed++; console.error('[cookies] ⚠⚠ 用户 ' + String(r.k).slice(2, 10) + ' 的登录态用新旧密钥都解不开，保留原密文不覆盖'); }
       users[String(r.k).slice(2)] = v;
     }
     DB.users = users;
-    if (km) await pool.query(`DELETE FROM ${table} WHERE k='master'`);
+    if (km && !failed) await pool.query(`DELETE FROM ${table} WHERE k='master'`);
+    else if (km) console.error('[cookies] ⚠ 有 ' + failed + ' 个用户迁移失败，保留 master 行以便恢复');
   } else if (/^[0-9a-f]{64}$/.test(dbHex)) {
     const dbKey = Buffer.from(dbHex, 'hex');
     const users = {};

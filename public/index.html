@@ -5704,6 +5704,8 @@ restorePendingTraces();   // 刷新后把历史回复的执行过程卡片补回
   const GRPN = { flagship: '旗舰', balanced: '均衡', light: '轻量', image: '生图', video: '视频', other: '其他' };
   function ckMap(j) {   // /api/aegnt/cookies → 每个账号一行
     D.cookies = [];
+    D.cookiesBroken = !!(j && j.status && j.status.broken);
+    if (D.cookiesBroken) say('已保存的登录态解密失败（密钥不配套），数据还在但读不出来，请联系管理员恢复，不要重新导入覆盖', 6000);
     ((j && j.sites) || []).forEach((s) => (s.accounts || []).forEach((a) => {
       const bad = !!(a.needLogin || a.stale);
       D.cookies.push({ id: a.id, domain: s.domain, name: s.domain, account: a.label || '账号', def: !!a.isDefault, st: bad ? 'bad' : 'ok',
@@ -5821,7 +5823,7 @@ restorePendingTraces();   // 刷新后把历史回复的执行过程卡片补回
       history: (x, i) => item('↺', x.what, x.at, x.undo ? `<button type="button" class="cs-mini" data-undo="${i}">撤销</button>` : state('off', x.undone ? '已撤销' : '已完成'), i),
       logs: (x, i) => item(first(x.name), x.name, x.desc, state(x.st, x.st === 'ok' ? '完成' : '失败'), i),
     }[view];
-    return D[view].map((x, i) => (hit(x) ? make(x, i) : '')).join('') || '<div class="cs-empty">这里还没有内容</div>';
+    return D[view].map((x, i) => (hit(x) ? make(x, i) : '')).join('') || (view === 'cookies' && D.cookiesBroken ? '<div class="cs-empty">登录态数据解密失败（密钥不配套）<br>数据还在服务器上，没有丢，请联系管理员恢复</div>' : '<div class="cs-empty">这里还没有内容</div>');
   }
   const paint = () => { if (view === 'plugins') return plugList(); if (view === 'api') return apiList(); if (view === 'persona') return; const l = $id('csList'); if (l) { l.innerHTML = rows(); favFix(l); } };
 
