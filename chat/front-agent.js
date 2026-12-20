@@ -253,10 +253,18 @@ function directIntent(userText) {
   // 只打开某个已知网站、没有后续动作（「查一下GitHub」这类没说查什么的也算：代码直达发打开卡片，
   // 零模型零任务；以前只认「打开X」，「查一下GitHub」被对话员派成后台任务，执行员反问用户想看啥、
   // 整步重试 3 次烧 17 万 token 后失败）
-  const openM = t.match(/^(?:打开|访问|进入|去|开|查一下|看一下|查看|看看|查|看)\s*([A-Za-z\u4e00-\u9fff]{1,12}?)(?:网站|网页|官网)?[。！!~～\s]*$/);
+  const openM = t.match(/^(?:打开|访问|进入|去|开|查一下|看一下|查看|看看|查|看)\s*([A-Za-z0-9\u4e00-\u9fff.\-]{1,30}?)(?:网站|网页|官网)?[。！!~～\s]*$/);
   if (openM) {
     const name = openM[1].trim(), hit = SITE_MAP[name.toLowerCase()] || SITE_MAP[name];
     if (hit) return { kind: 'open_site', url: hit, name };
+    if (/^(浏览器|文件|设置|任务|控制台|工作台|对话|主页|首页)$/.test(name)) {
+      if (name === '浏览器') return { kind: 'open_site', url: 'https://www.bing.com/', name: '浏览器' };
+    } else if (/^[a-z0-9-]+(\.[a-z]{2,})+$/i.test(name)) {
+      return { kind: 'open_site', url: 'https://' + name.toLowerCase() + '/', name };
+    } else if (name.length >= 2 && name.length <= 12 && /^(打开|访问|进入|去|开)/.test(t)) {
+      // 未知站点也直接开浏览器导航（先到搜索结果），不发链接卡片让用户自己点
+      return { kind: 'open_site', url: 'https://www.bing.com/search?q=' + encodeURIComponent(name + ' 官网'), name };
+    }
   }
   return null;
 }

@@ -168,7 +168,24 @@ t = t
 .replace(/~+/g, '');
 // 3.5) 英文词换中文读法：克隆音色读英文时音色漂移、像换了个人（2026-12-18 实测 zip/Claude/bug/API 密集句）。
 // 只换常见词的发音，显示文本不动；官方标签 [laughing] 等不含这些词，不受影响。
-const EN_READ = { zip:'压缩包', claude:'克劳德', bug:'巴格', api:'接口', gmail:'谷歌邮箱', qq:'扣扣', token:'令牌', github:'给特哈布', x:'叉', ai:'人工智能', app:'应用', src:'源码', ok:'好的', hi:'嗨' };
+const EN_READ = { zip:'压缩包', claude:'克劳德', bug:'巴格', api:'接口', gmail:'谷歌邮箱', qq:'扣扣', token:'令牌', github:'给特哈布', x:'叉', ai:'人工智能', app:'应用', src:'源码', ok:'好的', hi:'嗨', com:'康姆', cn:'西恩', net:'奈特', org:'欧格', www:'三达不溜', http:'超文本', https:'超文本' };
+// 邮箱/网址/长数字：克隆音色读英文符号串必漂移，全部转中文读法（只影响发音，显示不动）
+const DIGIT_CN = '零一二三四五六七八九';
+const digitsCn = (d) => String(d).split('').map((c) => DIGIT_CN[Number(c)] || c).join('');
+const wordCn = (w) => EN_READ[String(w).toLowerCase()] || String(w).split('').join(' ');
+const hostCn = (h) => String(h).split('.').map((seg) => /^\d+$/.test(seg) ? digitsCn(seg) : wordCn(seg)).join('点');
+// 邮箱：39991423@qq.com → 三九九九一四二三艾特扣扣点康姆
+t = t.replace(/([A-Za-z0-9._%+-]+)@([A-Za-z0-9.-]+\.[A-Za-z]{2,})/g, (m, local, host) => {
+  const l = /^\d+$/.test(local) ? digitsCn(local) : local.split(/[._%+-]/).filter(Boolean).map((seg) => /^\d+$/.test(seg) ? digitsCn(seg) : wordCn(seg)).join('');
+  return l + '艾特' + hostCn(host);
+});
+// 裸域名：www.example.com / baili.bond → 三达不溜点…（须带已知后缀，避免误伤小数/版本号）
+t = t.replace(/\b(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|cn|net|org|bond|io|ai|me|top|xyz|site|app|dev)\b/gi, (m) => hostCn(m));
+// 长数字串（≥5 位，如手机号/账号）：逐位中文读，11 位按 3-4-4 分组停顿
+t = t.replace(/\d{5,}/g, (d) => d.length === 11
+  ? digitsCn(d.slice(0, 3)) + '，' + digitsCn(d.slice(3, 7)) + '，' + digitsCn(d.slice(7))
+  : digitsCn(d));
+t = t.replace(/@/g, '艾特');
 t = t.replace(/[A-Za-z]+/g, (w) => EN_READ[w.toLowerCase()] || w);
 // 4) 句首声音（标签里的轻量声音）拼到最前面
 t = vocalPrefix(lightVocal) + t.trim();

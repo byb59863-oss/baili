@@ -119,3 +119,11 @@ assert.equal(prepareTtsText('哈'), '哈哈');
 assert.equal(prepareTtsText('嗯，我知道了'), '嗯，我知道了');
 });
 });
+
+// 邮箱/网址/长数字读法（2026-12-21：含邮箱的句子克隆音色漂移）
+assert.equal(prepareTtsText('发到 39991423@qq.com 了'), '发到 三九九九一四二三艾特扣扣点康姆 了');
+assert.ok(!/@|\.com/.test(prepareTtsText('邮箱是 abc123@gmail.com')));
+assert.ok(prepareTtsText('打开 baili.bond 看看').includes('点'));
+assert.ok(!/\d{5,}/.test(prepareTtsText('手机号 13800001111')));
+assert.equal(prepareTtsText('验证码 654321'), '验证码 六五四三二一');
+assert.ok(prepareTtsText('[laughing]发到 a@b.com').includes('[laughing]'));

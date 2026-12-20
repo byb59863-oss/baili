@@ -3467,7 +3467,18 @@ async function handleChatCore(body) {
               : { text: '下载链接给你了，点卡片就能下。', atts: [{ kind: 'rfile', name: pr.name, url: di.url, size: pr.size || 0, mode: pr.mode === 'frame' ? 'frame' : 'tab', host: String(pr.host || '') }] };
           } catch (e) { console.warn('下载直达钩子探测失败，放行原流程：', e.message); }
         } else if (di.kind === 'open_site') {
-          done = { text: '好，点下面就能打开「' + di.name + '」。', atts: [{ kind: 'card', title: di.name, subtitle: di.url, body: '', tip: '', client: '', buttons: [{ label: '打开', action: 'open', value: di.url, primary: true }] }] };
+          // 直接用任务浏览器打开并把实时画面推给用户，不再只发链接卡片让用户自己点
+          try {
+            const lv = liveViewOf(body.liveView);
+            await Promise.race([
+              aegntBrowser.preopenLive({ owner: ownerD, url: di.url, emit: chatEmit, developer: !!access.developer, view: lv || undefined }),
+              new Promise((r) => setTimeout(r, 20000)),
+            ]);
+            done = { text: '好，已经在浏览器里打开「' + di.name + '」了，画面在上面。', atts: [] };
+          } catch (e) {
+            console.warn('open_site 浏览器打开失败，退回卡片：', e.message);
+            done = { text: '浏览器没打开成功，先把链接给你，点下面就能打开「' + di.name + '」。', atts: [{ kind: 'card', title: di.name, subtitle: di.url, body: '', tip: '', client: '', buttons: [{ label: '打开', action: 'open', value: di.url, primary: true }] }] };
+          }
         } else if (di.kind === 'vpn_card' && vpn.canUse(sess, !!access.developer)) {
           const st = { artifacts: [] };
           await vpn.exec('vpn_subscription', { owner: ownerD, developer: !!access.developer, userText: lastUD.content }, { show_card: true }, st);
