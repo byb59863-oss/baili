@@ -1,0 +1,31 @@
+# 密钥配置：只提交 config.example.json
+config.json
+
+# 依赖与运行时产物
+node_modules/
+aegnt-tools/generated/
+aegnt-tools/lessons.jsonl
+aegnt-tools/*.bak-*
+aegnt-tools/*.tmp-*
+chat-images/
+*.log
+evals/code/results/
+
+# 密钥与私有数据：绝不提交、不打进发布包
+.env
+.env.*
+!.env.example
+*.key
+userkeys.key
+*.pem
+data/
+*.before-*
+*.zip
+*.tar.gz
+*PRIVATE*
+*.db
+*.sqlite*
+*.apk
+config.json
+.env
+docs/persona_*.txt
