@@ -168,7 +168,7 @@ t = t
 .replace(/~+/g, '');
 // 3.5) 英文词换中文读法：克隆音色读英文时音色漂移、像换了个人（2026-12-18 实测 zip/Claude/bug/API 密集句）。
 // 只换常见词的发音，显示文本不动；官方标签 [laughing] 等不含这些词，不受影响。
-const EN_READ = { zip:'压缩包', claude:'克劳德', bug:'巴格', api:'接口', gmail:'谷歌邮箱', qq:'扣扣', token:'令牌', github:'给特哈布', x:'叉', ai:'人工智能', app:'应用', src:'源码', ok:'好的', hi:'嗨', com:'康姆', cn:'西恩', net:'奈特', org:'欧格', www:'三达不溜', http:'超文本', https:'超文本' };
+const EN_READ = { zip:'压缩包', claude:'克劳德', bug:'巴格', api:'接口', gmail:'谷歌邮箱', qq:'扣扣', token:'令牌', github:'给特哈布', x:'埃克斯', twitter:'推特', youtube:'油管', google:'谷歌', openai:'欧喷爱', chatgpt:'聊天吉皮提', deepseek:'深度求索', gemini:'杰米尼', vpn:'梯子', html:'网页', pdf:'皮迪艾夫', ios:'苹果系统', android:'安卓', windows:'视窗', linux:'林纳克斯', mac:'麦克', ip:'地址', url:'链接', wifi:'无线网', usb:'优盘', cpu:'处理器', gpu:'显卡', ai:'人工智能', app:'应用', src:'源码', ok:'好的', hi:'嗨', com:'康姆', cn:'西恩', net:'奈特', org:'欧格', www:'三达不溜', http:'超文本', https:'超文本' };
 // 邮箱/网址/长数字：克隆音色读英文符号串必漂移，全部转中文读法（只影响发音，显示不动）
 const DIGIT_CN = '零一二三四五六七八九';
 const digitsCn = (d) => String(d).split('').map((c) => DIGIT_CN[Number(c)] || c).join('');
