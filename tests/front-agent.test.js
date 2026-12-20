@@ -263,3 +263,24 @@ test('派活关口：用户说打开x、对话员派成小红书时按原话改�
   assert.equal(fa.directIntent('换一个', histV).randomKind, 'video');
 }
 console.log('front-agent continuation tests passed');
+
+// 承诺一致性：答应派活必须能识别（2026-12-21 grok 一例：只答应没派活）
+{
+  const cases = [
+    ['使用grok发一句你好', '好，我就用 Grok 去发一句「你好」。发完跟你说一声。'],
+    ['在小红书发个帖子', '在做了，好了发你。'],
+    ['给张三发个消息', '好，马上发。'],
+    ['用claude写个网页', '好，我这就去做。'],
+  ];
+  for (const [u, r] of cases) {
+    const ex = fa.extract(r, []);
+    assert.equal(fa.isCommitPromise(r), true, r);
+    assert.ok(fa.missedSpawn(ex, ex.text, u) || fa.inferActionPrompt(u), u + ' 必须能补派');
+  }
+  assert.equal(fa.isCommitPromise('今天天气不错。'), false);
+  assert.equal(fa.isCommitPromise('要我去做吗？'), false, '反问不是承诺');
+  assert.equal(fa.inferActionPrompt('你好'), '');
+  assert.match(fa.plainNotice({ status: 'failed', title: '邮件', memo: '登录状态失效了' }), /再试一次/);
+  assert.match(fa.plainNotice({ status: 'failed', title: 'x', memo: 'Insufficient Balance' }), /余额不足/);
+}
+console.log('front-agent commit-promise tests passed');

@@ -73,8 +73,8 @@ const SCHEDULE = { 每天: 'daily', 每周: 'weekly', 每月: 'monthly' };
 /** 明确的动手指令兜底：前台对话员偶尔漏写【派活】时，不让用户重复发第二遍。
  * 只对清晰祈使 / 明确交付请求触发；能力询问、否定句、方法咨询和进度询问不自动开任务。 */
 const POLITE_PREFIX = /^(?:(?:请你|请|麻烦你|麻烦|帮我|替我)\s*)+/;
-const DIRECT_ACTION_START = /^(?:把|将|做|制作|生成|写|编写|创建|开发|下载|安装|查找|寻找|搜索|打开|清理|删除|移除|发送|发给我|发我|发|随机|抽取|挑选|挑|整理|转换|导出|修复|修改|抓取|读取|分析|总结|压缩|解压|部署|重启|检查|测试|运行|我要|我想|我希望你)/;
-const DIRECT_ACTION_ANY = /(?:发给我|发我|帮我|替我|下载并发送|打开并查看|给我(?:做|制作|生成|下载|发送|发|找|查|写|创建)|我(?:要|想|希望)(?:做|制作|生成|下载|安装|查找|搜索|打开|清理|删除|发送|发|创建|开发))/;
+const DIRECT_ACTION_START = /^(?:使用|用|把|将|做|制作|生成|写|编写|创建|开发|下载|安装|查找|寻找|搜索|打开|清理|删除|移除|发送|发给我|发我|发|随机|抽取|挑选|挑|整理|转换|导出|修复|修改|抓取|读取|分析|总结|压缩|解压|部署|重启|检查|测试|运行|我要|我想|我希望你)/;
+const DIRECT_ACTION_ANY = /(?:使用[^，。]{0,20}(?:发|打开|查|搜|写|做)|用[^，。]{0,20}(?:发一句|发一条|发个|发给|发送)|在[^，。]{0,20}(?:上|里)?(?:发一句|发一条|发个|发帖|评论|回复)|给[^，。]{0,20}(?:发一句|发一条|发个消息|发消息|发送)|发给我|发我|帮我|替我|下载并发送|打开并查看|给我(?:做|制作|生成|下载|发送|发|找|查|写|创建)|我(?:要|想|希望)(?:做|制作|生成|下载|安装|查找|搜索|打开|清理|删除|发送|发|创建|开发))/;
 const QUESTION_OR_HOW = /(?:能不能|可不可以|是否可以|能否|可以吗|行不行|怎么(?:做|弄|下载|安装|清理|删除)|如何(?:做|下载|安装|清理|删除)|为什么|多少钱|是什么|什么意思|有没有办法|有没有可能|教程|方法|步骤|进度|还要多久)/;
 const NEGATED_ACTION = /(?:不要|别|不需要|不用|禁止|不要再|先别).{0,12}(?:做|制作|生成|下载|安装|查找|搜索|打开|清理|删除|发送|发|修改|重启)/;
 const ACTIVE = ['queued', 'running', 'waiting', 'confirm'];
@@ -176,7 +176,7 @@ function gateSpawns(ex, ctx) {
  * 任务慢慢失败后又把「没做成」的回执贴回对话，和当场写好的正文自相矛盾）。
  * 只有同时带了工具/交付要求（发给我、存文件、做成网页、配图/视频、下载…）才算动手活。 */
 const TEXT_ONLY_RE = /(写|翻译|改写|润色|造句|起名|取个?名|作诗|写诗|赋诗|对联|文案|祝福|绕口令|谜语|笑话|故事|作文|读后感|观后感|演讲稿|检讨书|情书|道歉|介绍|描述|解释|总结|概括|翻译)/;
-const TOOL_NEED_RE = /(发给我|发我|发送|发到|存成|存为|保存|存到|下载|打开|网页|网站|页面|文件|图片|照片|视频|音频|表格|文档|PPT|幻灯片|链接|二维码|邮件|上传|导出|生成图|画一|做成|制作成|部署|安装|删除|清理|重命名|打包|压缩)/i;
+const TOOL_NEED_RE = /(发给我|发我|发送|发一句|发一条|发个|发到|发给|存成|存为|保存|存到|下载|打开|网页|网站|页面|文件|图片|照片|视频|音频|表格|文档|PPT|幻灯片|链接|二维码|邮件|上传|导出|生成图|画一|做成|制作成|部署|安装|删除|清理|重命名|打包|压缩)/i;
 
 /** 用户这句是不是「只动脑就能答」：纯文字活（写诗/翻译/祝福…且没带工具/交付要求）、提问求解、进度询问、打招呼闲聊。
  *  这类话永远不该变成后台任务——模型写了【派活】也丢弃（gateSpawns），补派兜底也不触发（missedSpawn）。 */
@@ -429,7 +429,8 @@ function withContext(prompt, messages) {
 /** 对话员嘴上答应了（「我去帮你…」「发你」）却没写【派活】标记 = 只说没做（后台已有别的任务在跑时模型尤其容易这样）。
  *  这种情况按用户原话补派一件，免得用户等不到结果。回复是在提问 / 反问（以问号结尾）、或这轮已经有任何指令时不补。
  *  返回要补派的任务说明，不需要补就返回空串。 */
-const COMMIT_RE = /(我去|我这就|这就去|马上去|让后台|去帮你|去给你|帮你(翻|找|弄|做|查|发|清|删|抓|挑|整理|下载)|我(来|会)(弄|做|发|找|翻|清|删|抓|挑)|发你|发给你|给你(找|发|弄|翻|抓)|我.{0,24}(?:从.{0,24})?(?:随机|挑|抽|选|找|取|发送|发|下载|上传|整理|处理|生成|制作|创建|删除|修改|保存|导出).{0,24}(?:给你|发你|出来|一下|一个|一张|一段|一份)?)/;
+const COMMIT_RE = /(我去|我这就|这就去|马上去|马上(?:发|做|查|弄|处理|去)|这就(?:发|做|查|弄|处理)|现在就(?:发|做|查|弄)|让后台|去帮你|去给你|帮你(翻|找|弄|做|查|发|清|删|抓|挑|整理|下载)|我(来|会)(弄|做|发|找|翻|清|删|抓|挑)|发你|发给你|给你(找|发|弄|翻|抓)|我.{0,24}(?:从.{0,24})?(?:随机|挑|抽|选|找|取|发送|发|下载|上传|整理|处理|生成|制作|创建|删除|修改|保存|导出).{0,24}(?:给你|发你|出来|一下|一个|一张|一段|一份)?|我(?:就|这就|马上|现在就)?(?:用|使用|去|来|会|要去|打算去)[^。！？\n]{0,30}(?:发|打开|查|搜|做|写|下载|整理|处理|生成|制作|创建|删除|修改|保存|导出|发送)|(?:发完|做好|弄好|查完|处理完|完成后)[^。！？\n]{0,12}(?:跟你说|告诉你|发你|给你)|(?:在做了|开始做了|已经开始|正在(?:做|处理|查|弄|发)|好了(?:就)?(?:发你|告诉你|跟你说)))/;
+function isCommitPromise(text) { const t = String(text || '').trim(); return!!t && COMMIT_RE.test(t) &&!/[?？]\s*$/.test(t);}
 function missedSpawn(ex, replyText, userText) {
   if (!ex || ex.spawn.length || (ex.amend && ex.amend.length) || ex.stop.length || ex.resume.length || ex.approve.length) return '';
   const say = String(replyText || '').trim(), ask = String(userText || '').replace(/^【情绪[:：][^】]*】\s*/, '').trim();
@@ -474,7 +475,13 @@ function fallbackSay(spawnCount, handled) {
 function plainNotice(n) {
   const raw = clip((n.deliver && n.deliver.text) || '', 500).replace(/【[^】]*】/g, '').trim();
   if (n.status === 'done') return raw || '「' + clip(n.title, 30) + '」做好了。';
-  if (n.status === 'failed') return '「' + clip(n.title, 30) + '」没做成：' + clip(n.memo || raw || '原因没记下来', 200);
+  if (n.status === 'failed') {
+    const why = String(n.memo || raw || '');
+    if (/登录状态失效/.test(why)) return '「' + clip(n.title, 30) + '」没做成：登录状态失效了。重新登录后点下面「再试一次」，它会从断点接着做。';
+    if (/Insufficient Balance|余额不足/.test(why)) return '「' + clip(n.title, 30) + '」没做成：模型余额不足。充值后点「再试一次」接着做。';
+    if (/429|限流|rate.?limit/i.test(why)) return '「' + clip(n.title, 30) + '」没做成：模型被限流了。过一会儿点「再试一次」。';
+    return '「' + clip(n.title, 30) + '」没做成：' + clip(why || '原因没记下来', 200);
+  }
   return clip(n.memo || raw, 300) || '「' + clip(n.title, 30) + '」做到一半，需要你确认一下。';
 }
 
@@ -492,4 +499,4 @@ function siteUrlOf(text) {
   }
   return '';
 }
-module.exports = { siteUrlOf, directIntent, isPureChatText, anchorSpawns, sanitizeAck, gateSpawns, similarity, isConfirmOnly, userAsksToConfirmFirst, confirmedPrompt, stripMidEmotion, isAskingBack, isConfirming, missedSpawn, inferActionPrompt, findActiveDuplicate, looksLikeCorrection, pickAmendTarget, isClarificationQuestion, clarificationReply, pickConversationTarget, splitTitle, FRONT_NOTE, MAX_SPAWN, statusBlock, extract, withContext, fallbackSay, plainNotice, STATUS_TEXT };
+module.exports = { isCommitPromise, siteUrlOf, directIntent, isPureChatText, anchorSpawns, sanitizeAck, gateSpawns, similarity, isConfirmOnly, userAsksToConfirmFirst, confirmedPrompt, stripMidEmotion, isAskingBack, isConfirming, missedSpawn, inferActionPrompt, findActiveDuplicate, looksLikeCorrection, pickAmendTarget, isClarificationQuestion, clarificationReply, pickConversationTarget, splitTitle, FRONT_NOTE, MAX_SPAWN, statusBlock, extract, withContext, fallbackSay, plainNotice, STATUS_TEXT };

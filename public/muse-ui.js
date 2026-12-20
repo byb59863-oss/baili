@@ -91,7 +91,7 @@
   const convNow = () => { try { return [typeof curConvId !== 'undefined' && curConvId ? String(curConvId) : '', convKeyNow()].filter(Boolean); } catch (_) { return []; } };
   function mine(t) {
     const now = convNow();
-    if (t.conv && now.includes(String(t.conv))) return true;
+    if (!t.conv) return true; if (now.includes(String(t.conv))) return true;
     try { if (history.some((e) => e && Array.isArray(e.muse) && e.muse.includes(t.id))) return true; } catch (_) { /* history 还没就绪 */ }
     const m = lsGet()[t.id];
     return !!(m && now.includes(String(m)));

@@ -5903,7 +5903,7 @@ function slimSession(sess) {
 function rebuildSession(stored) {
   if (!stored || !stored.sub) return null;
   const payload = Object.assign({}, stored);
-  if (isDevEmail(payload.email)) { const t = getSessTokens(payload.sub); return (t && t.dev && payload.sv === t.dev) ? payload : null; }
+  if (isDevEmail(payload.email)) { const t = getSessTokens(payload.sub); if (!t || !t.dev) return null; payload.sv = t.dev; payload.dev = payload.dev || 'd'; return payload; } // slimSession 不存 sv，运行时按当前 dev 会话号重建；kick 后旧任务失效
   if (payload.sv && payload.dev) return payload;           // 旧记录（已带 sv）原样兼容
   const t = getSessTokens(payload.sub);
   if (t) { const dev = t.m ? 'm' : (t.d ? 'd' : ''); if (dev) { payload.dev = dev; payload.sv = t[dev]; } }
@@ -5994,13 +5994,20 @@ async function museDispatch(sess, body, rawText, allMessages, museList, model) {
       notes.push('（这件事没能开始：' + (e.statusCode ? e.message : '后台任务出错了，请稍后再说一次') + '）'); console.warn('[muse] 派活失败：' + e.message);
     }
   }
-  if (ex.dropped) notes.push('（一次最多同时开 ' + frontAgent.MAX_SPAWN + ' 件，多出来的 ' + ex.dropped + ' 件你再说一声我接着开）');
+  { // 承诺一致性：答应了却没真派出去，按原话补派；失败换实话
+const lu2=[...(Array.isArray(allMessages)?allMessages:[])].reverse().find((m)=>m&&m.role==='user');
+const userText2=String((lu2&&lu2.content)||'').replace(/^【情绪[:：][^】]*】\s*/,'').trim();
+if(!tasks.length&&!amended.length&&!ex.asking&&frontAgent.isCommitPromise(ex.text)&&userText2.length>=4&&userText2.length<=1500&&!/[?？]\s*$/.test(userText2)&&!frontAgent.isPureChatText(userText2)&&!frontAgent.isConfirmOnly(userText2)){
+try{const id=await taskEngine.create(sub,{prompt:frontAgent.withContext(userText2,allMessages),title:'',type:'normal',schedule:'',model,conv},session,host);tasks.push({id,title:norm(userText2)});console.warn('[muse] 承诺一致性补派：'+userText2.slice(0,60));}
+catch(e){if(e&&e.preflight)blocked.push(e.message);else notes.push('（这件事没能开始：'+(e.statusCode?e.message:'后台任务出错了，请稍后再说一次')+'）');console.warn('[muse] 承诺一致性补派失败：'+e.message);}}}
+if (ex.dropped) notes.push('（一次最多同时开 ' + frontAgent.MAX_SPAWN + ' 件，多出来的 ' + ex.dropped + ' 件你再说一声我接着开）');
   let handled = 0;
   for (const [act, ids] of [['pause', ex.stop], ['resume', ex.resume], ['approve', ex.approve]]) {
     for (const id of ids) { try { await taskEngine.action(sub, id, act, session, host); handled++; } catch (e) { notes.push('（操作没成功：' + (e.statusCode ? e.message : '出错了') + '）'); } }
   }
   if (tasks.length) ex.text = frontAgent.sanitizeAck(ex.text, true);   // 已派活就不能再说「你同意的话我再去做 / 不删」
   let text = tasks.some((t) => t.existing) ? '这件事已经有一个任务在处理，我会接着当前任务完成，不会重复启动。' : (ex.text || (amended.length ? '好，我按你改的重新做，还是原来那个任务，不另开新的。' : frontAgent.fallbackSay(tasks.length, handled)));
+  if (!tasks.length && !amended.length && !handled && (blocked.length || notes.length) && frontAgent.isCommitPromise(text)) text = '';
   if (blocked.length) text = (tasks.length || amended.length ? text + '\n\n' : '') + blocked.join('\n');   // 对话员已经嘴上答应了，但这件事做不到：那句「好我去做」换成真实原因
   if (notes.length) text = (text + '\n\n' + notes.join('\n')).trim();
   return { text, tasks };

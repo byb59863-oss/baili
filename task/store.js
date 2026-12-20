@@ -52,7 +52,7 @@ function create({ getPool, prefix = 'baili_' }) {
     /** 从对话派出来、还在动的任务（对话里的进度小条 + 前台对话员的「后台任务」清单用） */
     async chatActive(sub) { return q(`SELECT * FROM ${T.tasks} WHERE user_sub=? AND conv<>'' AND status IN ('queued','running','waiting','confirm') ORDER BY created_at DESC LIMIT 30`, [sub]); },
     /** 从对话派出来、有新结果还没送进对话的任务：做完 / 失败 / 停下来等用户确认 */
-    async chatPending(sub) { return q(`SELECT * FROM ${T.tasks} WHERE user_sub=? AND conv<>'' AND status IN ('done','failed','confirm') AND updated_at>notified_at ORDER BY updated_at ASC LIMIT 10`, [sub]); },
+    async chatPending(sub) { return q(`SELECT * FROM ${T.tasks} WHERE user_sub=? AND status IN ('done','failed','confirm') AND updated_at>notified_at ORDER BY updated_at ASC LIMIT 10`, [sub]); },
     async chatRecent(sub, since) { return q(`SELECT * FROM ${T.tasks} WHERE user_sub=? AND conv<>'' AND (status IN ('queued','running','waiting','confirm','paused') OR updated_at>?) ORDER BY created_at DESC LIMIT 12`, [sub, since]); },
     async markNotified(sub, ids) { if (!ids.length) return; await q(`UPDATE ${T.tasks} SET notified_at=? WHERE user_sub=? AND id IN (${marks(ids)})`, [Date.now(), sub].concat(ids)); },
     async listByStatus(list) { return q(`SELECT * FROM ${T.tasks} WHERE status IN (${marks(list)}) ORDER BY updated_at ASC LIMIT 500`, list); },
