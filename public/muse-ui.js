@@ -59,7 +59,7 @@
     if (R.i >= list.length) R.i = 0;
     const t = list[R.i];
     const cls = t.status === 'confirm' ? 'c' : (t.status === 'running' ? '' : 'w');
-    const prog = t.status === 'running' ? (t.total ? '第 ' + Math.min(t.done + 1, t.total) + '/' + t.total + ' 步' : '准备中') : (STATUS[t.status] || '');
+    const prog = t.status === 'running' ? (clip(t.progress || t.currentTool, 28) || (t.total ? '第 ' + Math.min(t.done + 1, t.total) + '/' + t.total + ' 步' : '准备中')) : (STATUS[t.status] || '');   // 顶部条显示当前工具人话状态
     const more = list.length > 1 ? ' ' + (R.i + 1) + '/' + list.length : '';
     const html = '<div class="mp ' + cls + '"><i></i><b>' + esc(clip(t.title, 24)) + '</b><em>' + esc(prog + more) + '</em>'
       + (R.tps > 0 ? '<u>' + esc(fmtTps(R.tps)) + '</u>' : '') + '</div>';
@@ -67,7 +67,7 @@
   }
   function paint(list, tps) {
     list = Array.isArray(list) ? list : [];
-    if (!list.length) { try { if (window.MuseTasks && window.MuseTasks.closeTop) window.MuseTasks.closeTop(); } catch (_) { /* 没有弹窗可关 */ } }   // 任务都没了：顶部弹出的日志 / 浏览器窗口一起收起
+    if (!list.length) { try { if (window.MuseTasks && window.MuseTasks.closeTop) window.MuseTasks.closeTop(true); } catch (_) { /* 没有弹窗可关 */ } }   // 任务结束/失败：只收日志弹窗，live 浏览器画面保留（服务端窗口还在就继续显示，不撤画面）
     const sig = list.map((t) => t.id).join(',');
     if (sig !== R.sig) { R.sig = sig; R.i = 0; }   // 任务有增减：从头轮起
     R.list = list; R.tps = Number(tps) > 0 ? Number(tps) : 0;

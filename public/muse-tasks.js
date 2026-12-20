@@ -606,12 +606,12 @@ body.voicemode #museLogWin,body.off-chat #museLogWin,body.tab-file #museLogWin,b
     lwPlace(el); document.body.appendChild(el);
     Object.assign(LW, { open: true, id, d: null, first: true }); lwLoad();
   }
-  function closeTop() {
+  function closeTop(keepLive) {
     const was = LW.open || !!LW.slot;
     LW.open = false; LW.d = null; clearTimeout(LW.timer);
     const el = $('museLogWin'); if (el) el.remove();
-    if (LW.slot && window.__hideLiveWin) { try { window.__hideLiveWin(LW.slot); } catch (_) { /* 窗口已经没了 */ } }
-    LW.slot = 0;
+    if (!keepLive && LW.slot && window.__hideLiveWin) { try { window.__hideLiveWin(LW.slot); } catch (_) { /* 窗口已经没了 */ } }
+    if (!keepLive) LW.slot = 0;   // keepLive：任务 done/failed 后保留 live 画面，服务端窗口还在就继续显示
     return was;
   }
   /** t = 顶部任务条上正显示的那个任务（来自 /api/tasks/feed：id、live = 它正在用的浏览器窗口） */

@@ -54,3 +54,30 @@ test('没有实际 browser 调用前不需要申请窗口（leaseAsync 未调用
   assert.equal(S.slotOf('u', 'task'), 0);
   assert.equal(S.lease('u', 'other'), 2);
 });
+
+test('adopt：同站窗口（含 slot1）租给任务复用，已被别的任务租着不抢', () => {
+  const S = create({ maxSlot: 2 });
+  assert.equal(S.adopt('u', 'taskA', 1), 1);
+  assert.equal(S.adopt('u', 'taskB', 1), -1, '不抢别人的租约');
+  assert.equal(S.lease('u', 'taskB'), 2);
+  assert.equal(S.adopt('u', 'taskB', 1), -1);
+  S.release('u', 'taskA');
+  assert.equal(S.adopt('u', 'taskB', 1), 1, '迁移到复用窗口');
+  assert.equal(S.slotOf('u', 'taskB'), 1);
+  assert.equal(S.lease('u', 'taskC'), 2, '旧窗口已释放可再分');
+});
+
+test('leaseAsync 真 FIFO：先排先得，同步 lease 不插队', async () => {
+  const S = create({ maxSlot: 2, waitMs: 2000, pollMs: 15 });
+  S.lease('u', 'holder');
+  const order = [];
+  const p1 = S.leaseAsync('u', 'first').then((s) => { order.push('first:' + s); });
+  const p2 = S.leaseAsync('u', 'second').then((s) => { order.push('second:' + s); });
+  assert.equal(S.lease('u', 'jumper'), -1, '有人排队时同步申请不插队');
+  S.release('u', 'holder');
+  await p1;
+  assert.deepEqual(order, ['first:2']);
+  S.release('u', 'first');
+  await p2;
+  assert.deepEqual(order, ['first:2', 'second:2']);
+});

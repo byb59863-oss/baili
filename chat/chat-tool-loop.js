@@ -5,6 +5,7 @@
  * 测试可以直接 require 本文件、传入假的 aegntAgentCore / makeAegntDeps，不用再从 server.js 里切源码。 */
 'use strict';
 const TRACE = require('../core/trace');
+const { humanToolText } = require('../core/tool-progress');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -626,7 +627,7 @@ function createChatToolLoop(env) {
               const bs = state.steps.filter((x) => x.worker && x.tool === 'browser');   // 员工用过浏览器：守卫和「关掉浏览器」按钮照常工作
               if (bs.length) { browserUsed = true; const la = (bs[bs.length - 1].args) || {}; ctx.browserOpen = !(la.close === true || (Array.isArray(la.actions) && la.actions.some((x) => x && /^(close|quit|exit)$/i.test(String(x.type || x.action || ''))))); }
             }
-            else raw = (name === 'load_tools' && deferred) ? deferred.load(pr.args, offered) : (name === 'recall_conversation' && mem) ? await mem.recall(pr.args) : (name === 'memory_search' || name === 'memory_save') ? await longmem.exec(String(ctx.owner || ''), name, pr.args, { developer: !!ctx.developer, historySearch: typeof ctx.memoryHistorySearch === 'function' ? ctx.memoryHistorySearch : null }) : (vpnOn && vpn.owns(name)) ? await vpn.exec(name, ctx, pr.args, state) : (apiCard && apiCard.owns(name)) ? await apiCard.exec(ctx, pr.args, state) : (cards && cards.owns(name)) ? await cards.exec(ctx, pr.args, state) : await hbTool(ctx.emit, name, aegntAgentCore.executeTool(deps, key, name, pr.args, ctx.userText, ctx.emit, state));
+            else raw = (name === 'load_tools' && deferred) ? deferred.load(pr.args, offered) : (name === 'recall_conversation' && mem) ? await mem.recall(pr.args) : (name === 'memory_search' || name === 'memory_save') ? await longmem.exec(String(ctx.owner || ''), name, pr.args, { developer: !!ctx.developer, historySearch: typeof ctx.memoryHistorySearch === 'function' ? ctx.memoryHistorySearch : null }) : (vpnOn && vpn.owns(name)) ? await vpn.exec(name, ctx, pr.args, state) : (apiCard && apiCard.owns(name)) ? await apiCard.exec(ctx, pr.args, state) : (cards && cards.owns(name)) ? await cards.exec(ctx, pr.args, state) : await hbTool(ctx.emit, name, aegntAgentCore.executeTool(deps, key, name, pr.args, ctx.userText, ctx.emit, state), pr.args);
             tlog('工具 ' + name + ' ' + (Date.now() - _tt) + 'ms');
             if (goal && raw && typeof raw === 'object' && raw.__final !== undefined) {   // goal_done 通过核对：目标达成，把汇报交给用户
               ctx.emit('observation', { step, callId: tc.id, tool: name, ok: true, preview: '目标达成，已通过核对' });
@@ -687,11 +688,12 @@ function createChatToolLoop(env) {
 module.exports = createChatToolLoop;
 
 // 工具执行期间每 2 秒推一次「正在执行 X · 已用 N 秒」（聊天模式也一样）
-function hbTool(emit, label, p) {
+function hbTool(emit, label, p, args) {
   const t0 = Date.now();
   let hb = null;
   if (typeof emit === 'function') {
-    hb = setInterval(() => { try { emit('working', { tool: label, sec: Math.round((Date.now() - t0) / 1000) }); } catch (_) { /* 推送失败不影响工具 */ } }, 2000);
+    const text = (typeof humanToolText === 'function') ? humanToolText(label, args) : '';
+    hb = setInterval(() => { try { emit('working', { tool: label, text, sec: Math.round((Date.now() - t0) / 1000) }); } catch (_) { /* 推送失败不影响工具 */ } }, 2000);
     if (hb.unref) hb.unref();
   }
   return Promise.resolve(p).finally(() => { if (hb) clearInterval(hb); });

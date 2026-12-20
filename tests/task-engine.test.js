@@ -578,3 +578,24 @@ T('compact 步骤提示带完成标记说明（不然做完也被判未完成反
   const p = stepPrompt({ prompt: '发v2的apk给我', goal: '' }, [{ idx: 0, title: '发v2的apk给我', status: 'todo', result: '' }], { idx: 0, title: '发v2的apk给我', result: '' }, [], true, false, true);
   assert.match(p, /【步骤完成】/);
 });
+
+T('敏感信息不落库：prompt/title/actions/result 打码，执行仍用内存原文，feed 带 progress', async () => {
+  let feedDuring = null;
+  const x = setup(async (o) => {
+    if (o.noTools) return { text: '[{"title":"填写结账表单"}]' };
+    o.onEvent('tool_call', { callId: 'b1', tool: 'browser', args: { actions: [{ type: 'form_fill', fields: [{ label: '卡号', value: '6222020202020202020' }] }] } });
+    feedDuring = await x.engine.feed('a');
+    o.onEvent('observation', { callId: 'b1', tool: 'browser', ok: true, preview: 'form_fill 卡号 6222020202020202020 已填' });
+    return { text: '已填好，卡号 6222020202020202020【步骤完成】' };
+  });
+  const id = await x.engine.create('a', { conv: 'c1', prompt: '去结账，卡号 6222020202020202020 安全码 123 有效期 12/28' }, '{}', 'h');
+  await x.drain();
+  const stored = await x.store.get(id);
+  assert.ok(!stored.prompt.includes('6222020202020202020') && !stored.title.includes('6222'), '落库 prompt/title 打码');
+  assert.ok(x.prompts.some((p) => p.includes('6222020202020202020')), '执行 prompt 用内存原文（不然没法填卡）');
+  const d = await x.engine.detail('a', id);
+  assert.ok(!JSON.stringify(d).includes('6222020202020202020'), 'detail 不回明文');
+  const exp = await x.engine.exportLog('a', id);
+  assert.ok(!exp.body.includes('6222020202020202020'), 'exportLog 不回明文');
+  assert.ok(feedDuring && feedDuring.active[0] && /填写表单/.test(feedDuring.active[0].progress || ''), 'feed slim 带 progress 人话状态：' + JSON.stringify(feedDuring && feedDuring.active[0]));
+});

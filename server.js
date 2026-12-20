@@ -1,4 +1,6 @@
 process.umask(0o077);
+require('./core/redact').wrapConsole();   // 日志边界脱敏：所有 console 输出先过 redact（卡号/安全码/有效期/密钥不明文进日志）
+const redactText = require('./core/redact').redact;
 const swallow = require('./core/swallow'); // 允许失败但必须留痕（core/swallow.js）
 // 白莉聊天 - 精简版后端
 // 聊天：默认走 DeepSeek；发图片 / 开启智能搜索时走 Kimi（看图、联网搜索）
@@ -228,6 +230,21 @@ const uk = require('./account/userkeys');
 const voiceStore = require('./account/voice').create({ loadUserDataSync, saveUserData });   // 每个用户自己的声音设置（profile.voice，随数据库走）
 const personaStore = require('./account/persona').create({ loadUserDataSync, saveUserData });   // 每个用户自己的人设（存在 profile.personas，随数据库走）
 const taskSlots = require('./aegnt/task-slots').create({ maxSlot: require('./aegnt/aegnt-live').PER_OWNER_MAX });   // 后台任务各用各的浏览器窗口（以前全挤在窗口 2，互相带走页面、互相关窗口）
+/** 任务租窗口：先跨 slot 查同站存活窗口（聊天窗口已在结账页等深层页）→ 直接把那个窗口租给任务复用，不开新窗口重走；
+ *  没有同站窗口才 FIFO 排队申请新窗口。满员不抢别人的租约。 */
+async function leaseTaskSlotFor(sub, taskId, opts) {
+  const o = opts || {};
+  if (o.url) {
+    try {
+      const ex = aegntLive.findSameSite(String(sub), o.url);
+      if (ex && !ex.closed) {
+        const adopted = taskSlots.adopt(String(sub), String(taskId), ex.slot);
+        if (adopted > 0) { ex.touchActive(); return adopted; }
+      }
+    } catch (_) { /* 查不到就走正常申请 */ }
+  }
+  return taskSlots.leaseAsync(String(sub), String(taskId), o);
+}
 const OPENAI_BASE = cfg('OPENAI_BASE_URL', 'https://api.openai.com/v1').replace(/\/+$/, '');
 const ANTHROPIC_BASE = cfg('ANTHROPIC_BASE_URL', 'https://api.anthropic.com/v1').replace(/\/+$/, '');
 uk.setExtraModels('zhipu', String(cfg('ZHIPU_MODELS', 'glm-4.7-flash,glm-4.6v-flash')).split(','));   // 智谱的 /models 清单常常不含免费模型：默认补上 glm-4.7-flash（文本）和 glm-4.6v-flash（识图），可用 ZHIPU_MODELS 覆盖
@@ -3809,7 +3826,7 @@ async function handleChatCore(body) {
     }
     if (fileTools) return runModelWithFileTools(k, sx2, messages, { deep: thinkOn, effort: effortLevel }, fileTools).then((r) => { if (r && r.usedTools) usedChatTools = true; return r; });
     if (chatToolsOn && chatToolsAvailable(k)) {
-      chatCtxRef = { noGoal: !!body.__taskStep, siteOrigin, emit: chatEmit, owner: String(sess.sub), developer: !!access.developer, vpnAllowed: vpn.canUse(sess, !!access.developer), userText: lastUserText, tag, aborted: () => !!body.__aborted, signal: body.__signal || null, liveView: liveViewOf(body.liveView || (body.__taskStep ? { w: 390, h: 844 } : null)), taskSlot: 0, leaseTaskSlot: body.__taskStep && body.__taskId ? (opts) => taskSlots.leaseAsync(String(sess.sub), String(body.__taskId), Object.assign({ waitMs: Math.max(1000, Number(process.env.AEGNT_BROWSER_QUEUE_MS) || 240000), shouldStop: () => !!body.__aborted }, opts || {})) : null, browserOpen: false, directImages: directImgs, convKey: convMemKey, convKeyRaw: String(body.convKey || ''), turnRef: convTurnRef, uploadRefs: _upImgs, resume: !!body.__resume, resumeMemo: body.__resumeMemo || '', foreverSave: typeof body.__foreverSave === 'function' ? body.__foreverSave : null, memoryHistorySearch: (q) => memoryHistorySearch(String(sess.sub), q) };
+      chatCtxRef = { noGoal: !!body.__taskStep, siteOrigin, emit: chatEmit, owner: String(sess.sub), developer: !!access.developer, vpnAllowed: vpn.canUse(sess, !!access.developer), userText: lastUserText, tag, aborted: () => !!body.__aborted, signal: body.__signal || null, liveView: liveViewOf(body.liveView || (body.__taskStep ? { w: 390, h: 844 } : null)), taskSlot: 0, leaseTaskSlot: body.__taskStep && body.__taskId ? (opts) => leaseTaskSlotFor(String(sess.sub), String(body.__taskId), Object.assign({ waitMs: Math.max(1000, Number(process.env.AEGNT_BROWSER_QUEUE_MS) || 240000), shouldStop: () => !!body.__aborted }, opts || {})) : null, browserOpen: false, directImages: directImgs, convKey: convMemKey, convKeyRaw: String(body.convKey || ''), turnRef: convTurnRef, uploadRefs: _upImgs, resume: !!body.__resume, resumeMemo: body.__resumeMemo || '', foreverSave: typeof body.__foreverSave === 'function' ? body.__foreverSave : null, memoryHistorySearch: (q) => memoryHistorySearch(String(sess.sub), q) };
       return runModelWithChatTools(k, sx2, messages, { deep: thinkOn, effort: effortLevel }, chatCtxRef)
         .then((r) => { if (r.usedTools) usedChatTools = true; return r; });
     }
@@ -6027,7 +6044,7 @@ async function museDispatch(sess, body, rawText, allMessages, museList, model) {
       console.warn('[muse] 用户补充了刚才追问的任务参数，已并回同一对话任务：' + String(target.title).slice(0, 40));
     }
   }
-  const norm = (s) => String(s).replace(/\s+/g, ' ').trim().slice(0, 60);
+  const norm = (s) => redactText(String(s)).replace(/\s+/g, ' ').trim().slice(0, 60);   // 标题可能带卡号等敏感信息：打码后再进回复/日志
   // ---- 中途纠正：用户在任务还没做完时改口（「我说错了，是……群里」）→ 改原任务，不另开新任务 ----
   {
     const lastUserMsg = [...(Array.isArray(allMessages) ? allMessages : [])].reverse().find((m) => m && m.role === 'user');
@@ -6154,12 +6171,26 @@ const taskEngine = taskEngineLib.createEngine({
     const url = frontAgent.siteUrlOf(task.prompt || task.title || '');
     if (!url) return;
     const sub = String(task.user_sub || ''); if (!sub) return;
-    const slot = await taskSlots.leaseAsync(sub, String(task.id || ''), { waitMs: 30000 }).catch(() => -1);
+    // 同站已有窗口（聊天窗口已在结账等深层页）：租给任务复用，只聚焦不重导航、不开 slot2
+    let slot = -1;
+    try {
+      const ex = aegntLive.findSameSite(sub, url);
+      if (ex && !ex.closed) slot = taskSlots.adopt(sub, String(task.id || ''), ex.slot);
+    } catch (_) { /* 查不到走正常预开 */ }
+    if (slot < 0) slot = taskSlots.lease(sub, String(task.id || ''));   // 预开满员直接放弃（不排队、不抢租约），执行员真正用浏览器时再 FIFO 申请
     if (slot < 0) return;
     console.log('[live] 预开浏览器 task=' + String(task.id).slice(0, 8) + ' slot=' + slot + ' → ' + url);
-    await aegntBrowser.preopenLive({ owner: sub, slot: slot >= 2 ? slot : undefined, url, emit });
+    await aegntBrowser.preopenLive({ owner: sub, slot, url, emit });
   },
-  closeLive: async (sub, taskId) => { try { if (taskId) taskSlots.release(String(sub), taskId); } catch (_) { /* 租约已经没了 */ } },   // 任务结束只释放窗口租约、不关窗口：页面和登录态留着，用户接着说下一句不用重新打开（空闲 30 分钟由会话自己回收）
+  closeLive: async (sub, taskId) => {
+    try {
+      if (!taskId) return;
+      const slot = taskSlots.slotOf(String(sub), taskId);
+      const sess = slot ? aegntLive.byOwner(String(sub), slot) : null;
+      if (sess && !sess.closed) sess.retain(aegntLive.RETAIN_MS);   // 任务结束保留 30 分钟不淘汰，画面不撤
+      taskSlots.release(String(sub), taskId);
+    } catch (_) { /* 租约已经没了 */ }
+  },   // 任务结束只释放窗口租约、不关窗口：页面和登录态留着，用户接着说下一句不用重新打开
 });
 const taskRoute = taskEngineLib.createRoute({ engine: taskEngine, getSession, readBody: (r, m) => readBody(r, m), sessionJson: (s) => JSON.stringify(slimSession(s)), report: (sess, n) => museReport(sess, n) });
 const stopJobsOf = (sub) => { for (const j of chatJobs.values()) if (j.owner === sub && !j.done) { j.cb.__aborted = true; foreverJobs.remove(j.id); } };

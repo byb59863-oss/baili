@@ -1,5 +1,15 @@
 'use strict';
-/* 任务的数据库读写（MySQL）。这里是任务唯一的存放处：不回退到文件，数据库没连上就明确报错。 */
+/* 任务的数据库读写（MySQL）。这里是任务唯一的存放处：不回退到文件，数据库没连上就明确报错。
+ * 落库边界脱敏：prompt/title/goal/memo/result/actions/logs 等文本字段入库前统一过 core/redact
+ * （卡号/安全码/有效期/密钥不明文落库）。session 等非文本字段不动。 */
+const { redact } = require('../core/redact');
+const TEXT_FIELDS = new Set(['title', 'prompt', 'goal', 'memo', 'result', 'actions', 'atts']);
+function scrubRow(row) {
+  if (!row || typeof row !== 'object') return row;
+  const out = Object.assign({}, row);
+  for (const k of Object.keys(out)) if (TEXT_FIELDS.has(k) && typeof out[k] === 'string') out[k] = redact(out[k]);
+  return out;
+}
 function create({ getPool, prefix = 'baili_' }) {
   const T = { tasks: prefix + 'tasks', steps: prefix + 'task_steps', logs: prefix + 'task_logs', files: prefix + 'task_files' };
   const E = 'ENGINE=InnoDB DEFAULT CHARSET=utf8mb4';
@@ -44,7 +54,7 @@ function create({ getPool, prefix = 'baili_' }) {
   return {
     ensure,
     available: () => !!getPool(),
-    async insert(t) { const k = Object.keys(t); await q(`INSERT INTO ${T.tasks} (${k.join(',')}) VALUES (${marks(k)})`, Object.values(t)); },
+    async insert(t) { t = scrubRow(t); const k = Object.keys(t); await q(`INSERT INTO ${T.tasks} (${k.join(',')}) VALUES (${marks(k)})`, Object.values(t)); },
     async get(id) { return (await q(`SELECT * FROM ${T.tasks} WHERE id=?`, [id]))[0] || null; },
     async listByUser(sub) { return q(`SELECT * FROM ${T.tasks} WHERE user_sub=? ORDER BY created_at DESC LIMIT 200`, [sub]); },
     /** 页面实时跳动用：只取还在动的任务的用量，不读步骤 / 日志 */
@@ -58,7 +68,7 @@ function create({ getPool, prefix = 'baili_' }) {
     async listByStatus(list) { return q(`SELECT * FROM ${T.tasks} WHERE status IN (${marks(list)}) ORDER BY updated_at ASC LIMIT 500`, list); },
     /** onlyIf：只有当前状态在这些里面才改（防止暂停之后被收尾中的执行覆盖）。返回有没有改到 */
     async update(id, patch, onlyIf) {
-      const s = setSql(Object.assign({ updated_at: Date.now() }, patch));
+      const s = setSql(Object.assign({ updated_at: Date.now() }, scrubRow(patch)));
       const r = await q(`UPDATE ${T.tasks} SET ${s.cols} WHERE id=?` + (onlyIf ? ` AND status IN (${marks(onlyIf)})` : ''), s.vals.concat(id, onlyIf || []));
       return r.affectedRows > 0;
     },
@@ -70,11 +80,11 @@ function create({ getPool, prefix = 'baili_' }) {
     },
     async steps(id) { return q(`SELECT * FROM ${T.steps} WHERE task_id=? ORDER BY idx`, [id]); },
     async stepSummary(ids) { return ids.length ? q(`SELECT task_id, idx, title, status, \`external\` FROM ${T.steps} WHERE task_id IN (${marks(ids)}) ORDER BY idx`, ids) : []; },
-    async addStep(id, idx, title, external) { await q(`INSERT INTO ${T.steps} (task_id, idx, title, \`external\`, updated_at) VALUES (?,?,?,?,?)`, [id, idx, title, external ? 1 : 0, Date.now()]); },
-    async updateStep(id, idx, patch) { const s = setSql(Object.assign({ updated_at: Date.now() }, patch)); await q(`UPDATE ${T.steps} SET ${s.cols} WHERE task_id=? AND idx=?`, s.vals.concat(id, idx)); },
+    async addStep(id, idx, title, external) { await q(`INSERT INTO ${T.steps} (task_id, idx, title, \`external\`, updated_at) VALUES (?,?,?,?,?)`, [id, idx, redact(String(title || '')), external ? 1 : 0, Date.now()]); },
+    async updateStep(id, idx, patch) { const s = setSql(Object.assign({ updated_at: Date.now() }, scrubRow(patch))); await q(`UPDATE ${T.steps} SET ${s.cols} WHERE task_id=? AND idx=?`, s.vals.concat(id, idx)); },
     async removeStepsAfter(id, idx) { await q(`DELETE FROM ${T.steps} WHERE task_id=? AND idx>?`, [id, idx]); },
     async clearSteps(id) { await q(`DELETE FROM ${T.steps} WHERE task_id=?`, [id]); },
-    async log(id, text) { await q(`INSERT INTO ${T.logs} (task_id, at, text) VALUES (?,?,?)`, [id, Date.now(), String(text).slice(0, 480)]); },   // 列宽 500，截到 480 留余量；更长的细节看服务端 trace（core/trace.js）
+    async log(id, text) { await q(`INSERT INTO ${T.logs} (task_id, at, text) VALUES (?,?,?)`, [id, Date.now(), redact(String(text)).slice(0, 480)]); },   // 列宽 500，截到 480 留余量；更长的细节看服务端 trace（core/trace.js）
     async logsAll(id) { return q(`SELECT at, text FROM ${T.logs} WHERE task_id=? ORDER BY id ASC LIMIT 5000`, [id]); },   // 下载执行日志用：完整、按时间正序
     async logs(id) { return q(`SELECT at, text FROM ${T.logs} WHERE task_id=? ORDER BY id DESC LIMIT 40`, [id]); },
     async saveFile(id, name, idx, content) {

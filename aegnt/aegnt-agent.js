@@ -19,6 +19,7 @@ const { StringDecoder } = require('string_decoder');
 const M = require('./aegnt-models');
 const AGENT_POLICY = require('./agent-policy');
 const TRACE = require('../core/trace');
+const { humanToolText } = require('../core/tool-progress');
 const TOOL_RESULT = require('../core/tool-result');
 const PAGE_GATE = require('../chat/page-regen-gate');
 const VERIFY = require('../core/verification');
@@ -2871,9 +2872,9 @@ function buildTools(deps, taskText, attachments, banned, opts) {
           + '【谷歌账号】开发者可用占位符 {{GOOGLE_EMAIL}}/{{GOOGLE_PASSWORD}} 登录谷歌（系统自动替换，你看不到真实值）；短信码先 sms_code 自取，滑块/人脸/「确认是你本人」才 handoff。普通用户用不了，不要索要密码。'
           + '【读页面已有的回复】用户要看页面里已经有的内容（「把它的回复一字不动发给我 / 原文 / 完整内容」）：不要重新提问、不要重新打开页面、不要点任何东西，直接 browser（url 留空）actions=[{"type":"read_reply"}]，返回末尾的「页面回复原文」就是完整原文（可加 selector 指定区域）。final_answer 把原文原样贴出，不要改写、不要总结、不要删减。'
           + '【等页面生成完】聊天类网站提问后 actions 末尾加 {"type":"wait_done","timeout":60000} 等生成完；返回 page_busy 说明还在生成，再调一次 wait_done 接着等，不要汇报成失败。'
-          + (_WIN_MAX > 1 ? '【多窗口】同一个用户可以同时开 ' + _WIN_MAX + ' 个互相独立的浏览器窗口（各自的页面、标签页，登录态都是用户已导入的），分别做不同网站的事：用 window 参数指定窗口编号（1 到 ' + _WIN_MAX + '，不写就是窗口 1）。同一个窗口里的调用是串行的，不同窗口可以同时进行（要同时做，就用 delegate 派给多名浏览器员工，它们会自动分到不同窗口）。每个窗口接着操作自己的页面（url 留空）。【关窗口】用户说「关闭窗口2 / 把窗口1关掉」（窗口编号按打开顺序：先开的是 1，后开的是 2；聊天里多个窗口时主窗口完整显示、其余缩成右下角小窗，不再标编号）：actions=[{"type":"close"}] 并带 window:N，别的窗口保留；这不是 close_page（close_page 只关里面的网页，窗口还在）；不带 window 的 close = 所有窗口全关。窗口 N 的页面别在窗口 M 里找。' : '')
+          + (_WIN_MAX > 1 ? '【多窗口】同一个用户可以同时开 ' + _WIN_MAX + ' 个互相独立的浏览器窗口（各自的页面、标签页，登录态都是用户已导入的），分别做不同网站的事：用 window 参数指定窗口编号（1 到 ' + _WIN_MAX + '，不写就是窗口 1）。同一个窗口里的调用是串行的，不同窗口可以同时进行（要同时做，就用 delegate 派给多名浏览器员工，它们会自动分到不同窗口）。每个窗口接着操作自己的页面（url 留空）。【关窗口】用户说「关闭窗口2 / 把窗口1关掉」（窗口编号按打开顺序：先开的是 1，后开的是 2；聊天里多个窗口时主窗口完整显示、其余缩成右下角小窗，不再标编号）：actions=[{"type":"close"}] 并带 window:N，别的窗口保留；这不是 close_page（close_page 只关里面的网页，窗口还在）；不带 window 的 close 默认只关聊天窗口 1；任务只能关自己租约的窗口。窗口 N 的页面别在窗口 M 里找。' : '')
           + '【多账号】用户可以给同一个网站保存多个账号（登录态由系统自动保存，你看不到也不要索要密码 / Cookie）。打开某个网站后，如果返回里有 accounts 字段，说明这个网站有多个账号，in_use 是现在用的、available 是可选的。用户说「用我的小号 / 工作号 / 第二个账号」时，调用 browser 带 account:"账号名"（可以是 available 里的名字，或 "账号2" / "2"），系统会把这个窗口里这个网站切到那个账号。要登录一个新的账号：account:"new"，再用 handoff 请用户登录，登录成功会自动保存成新账号。不写 account = 用这个网站的默认账号。两个账号要同时用，就开两个窗口（window 1 / 2）各用一个。'
-          + '【省时间】每调用一次浏览器 = 多一轮模型思考，比页面操作本身慢得多：把一整段流程（打开→登录→点击→输入→读取）尽量写进同一次调用的 actions（最多 25 步），需要中间检查点就用 eval 把数据返回，不要一步一调用；页面操作里的等待是自动的（等请求回来、页面不再变化），不要自己加 wait。只检查数据 / 状态、不需要看画面时传 screenshot:false 可以更快（要给用户看或要核对排版时保持默认，会自动截图）。但页面上有验证码、弹窗、登录墙，或你不确定画面上有什么的时候，不要传 false——你得看着图才能判断下一步（页面有滑块验证码时系统会强制截图）。【整段模板】登录：actions=[{"type":"phone_fill","send":true},{"type":"sms_code","tag":"站名"},{"type":"click","text":"登录"}] 一次发完；搜索：[type输入, click搜索, wait_done]；下单/填表：逐项 type/select 后 click 提交，全部同一次调用。' ,
+          + '【省时间】每调用一次浏览器 = 多一轮模型思考，比页面操作本身慢得多：把一整段流程（打开→登录→点击→输入→读取）尽量写进同一次调用的 actions（最多 25 步），需要中间检查点就用 eval 把数据返回，不要一步一调用；页面操作里的等待是自动的（等请求回来、页面不再变化），不要自己加 wait。只检查数据 / 状态、不需要看画面时传 screenshot:false 可以更快（要给用户看或要核对排版时保持默认，会自动截图）。但页面上有验证码、弹窗、登录墙，或你不确定画面上有什么的时候，不要传 false——你得看着图才能判断下一步（页面有滑块验证码时系统会强制截图）。【整段模板】登录：actions=[{"type":"phone_fill","send":true},{"type":"sms_code","tag":"站名"},{"type":"click","text":"登录"}] 一次发完；搜索：[type输入, click搜索, wait_done]；下单/填表：优先一次 form_fill 填全部字段（fields=[{label:"卡号",value:"…"},{label:"有效期",value:"MM/YY"},{label:"安全码",value:"…"}]，按 label/autocomplete 匹配含 iframe，返回每字段 filled/valid 状态、不回显值），核对字段状态后再 click 提交，全部同一次调用。' ,
         parameters: {
           type: 'object',
           properties: {
@@ -3929,16 +3930,19 @@ async function executeToolInner(deps, modelKey, name, args, taskPrompt, emit, st
     const liveOpts = state.liveView && state.owner && state.owner !== 'anon' ? { owner: state.owner, developer: !!state.developer, view: state.liveView, emit } : null;
     // 窗口懒申请：只有实际调用 browser 才申请；任务先规划 / 搜索 / 读文件时完全不占浏览器。
     // 已满时由 task-slots FIFO 排队，用户暂停任务会取消等待，不再用“立即失败→重复重试”浪费轮次。
-    if (liveOpts && state.taskSlot <= 0 && typeof state.leaseTaskSlot === 'function') {
-      try { state.taskSlot = await state.leaseTaskSlot({ waitMs: Math.max(1000, Number(process.env.AEGNT_BROWSER_QUEUE_MS) || 240000), shouldStop: state.shouldStop || undefined }); }
-      catch (_) { state.taskSlot = -1; }
+    if (liveOpts && typeof state.leaseTaskSlot === 'function' && (state.taskSlot <= 0 || args.url)) {
+      // 带 url 申请：服务端先跨 slot 查同站存活窗口（如聊天窗口已在结账页），有就把那个窗口租给任务复用，不开新窗口重走
+      try {
+        const got = await state.leaseTaskSlot({ url: args.url || '', waitMs: Math.max(1000, Number(process.env.AEGNT_BROWSER_QUEUE_MS) || 240000), shouldStop: state.shouldStop || undefined });
+        if (got > 0 || state.taskSlot <= 0) state.taskSlot = got;
+      } catch (_) { if (state.taskSlot <= 0) state.taskSlot = -1; }
     }
     if (liveOpts && state.taskSlot < 0) return JSON.stringify({ ok: false, error: state.shouldStop && state.shouldStop() ? '任务已暂停，已取消等待浏览器窗口。' : '后台浏览器窗口排队超时（等待上限 4 分钟）。任务保留在当前步骤，可稍后继续，不会重开前面的步骤。' });
-    if (liveOpts && state.taskSlot >= 2) args = Object.assign({}, args, { window: state.taskSlot });   // 后台任务只用自己的窗口，不抢聊天里正在用的那个
+    if (liveOpts && state.taskSlot >= 1) args = Object.assign({}, args, { window: state.taskSlot });   // 后台任务只用自己租约的窗口（含同站复用租到的聊天窗口），不抢别人的
     // 纯数据动作不截图（2026-12-18）：截图进上下文几千 token 且不进缓存；eval/elements/read_reply/wait_done/goto/upload/download 不需要看画面。
     // 模型显式传 screenshot 时尊重它；含 click/type 等交互动作时保持默认截图核对。
     if (args.screenshot === undefined && Array.isArray(args.actions) && args.actions.length
-      && args.actions.every((a) => /^(eval|elements|read_reply|wait_done|goto|upload|download_file|download_image|wait|list_tabs|close_page|close_tab)$/.test(String((a && (a.type || a.action)) || '').toLowerCase()))) {
+      && args.actions.every((a) => /^(eval|elements|read_reply|wait_done|goto|upload|download_file|download_image|wait|list_tabs|close_page|close_tab|type|fill|form_fill|fill_form)$/.test(String((a && (a.type || a.action)) || '').toLowerCase()))) {
       args = Object.assign({}, args, { screenshot: false });
     }
     const brMs = liveOpts ? 30 * 60000 : 85000;   // 实时窗口单次调用最长 30 分钟（与窗口存活上限无关，窗口寿命见 aegnt-live.js 的 HARD_MS）
@@ -3977,6 +3981,7 @@ async function executeToolInner(deps, modelKey, name, args, taskPrompt, emit, st
       return Object.assign(r, { name: nm });
     } });
     const out = await raceBrowser(brRun, brCtrl, brMs);
+    if (out && out.window_slot) state.taskSlot = Number(out.window_slot) || state.taskSlot;   // 同站复用可能换了窗口：后续调用/关闭都认这个租约窗口
     try { VAULT.afterBrowser(String((state && state.owner) || ''), args, out); } catch (_) { /* 保险库是辅助功能，失败不影响浏览器结果 */ }   // 往密码框打过字 → 自动存草稿；站点已有账号 → 结果里加 vault_hint
     // 把 Cookie 档案与账号保险库的安全摘要并入工具结果；绝不返回 Cookie 值 / 密码。
     try {
@@ -4317,12 +4322,13 @@ const PARALLEL_SUBTASKS = process.env.AEGNT_PARALLEL_SUBTASKS !== '0';    // 计
 const PARALLEL_N = Math.max(1, Math.min(8, Number(process.env.AEGNT_PARALLEL_N) || AGENT_POLICY.ABUNDANT_BUDGETS.parallelSubtasksDefault));   // 同时最多几路并发子任务
 // 这些子任务不并行：要用同一个浏览器 / 会改同一批文件 / 出图出视频，并行会互相踩
 const SUBTASK_SERIAL_RE = /浏览器|网页|网站|登录|登陆|截图|点击|页面|browser|视频|生图|画图|修改|编辑|重构|改代码|写入|edit/i;
-async function _timed(label, p, emit) {
-  // 工具执行期间每 2 秒推一次「正在执行 X · 已用 N 秒」：搜索 / 浏览器 / 团队协作久了界面不再像卡死
+async function _timed(label, p, emit, args) {
+  // 工具执行期间每 2 秒推一次心跳（带人话 text，由 args 结构化生成、敏感打码）：界面不再像卡死，任务条能显示在干什么
   const t0 = Date.now();
   let hb = null;
   if (typeof emit === 'function') {
-    hb = setInterval(() => { try { emit('working', { tool: label, sec: Math.round((Date.now() - t0) / 1000) }); } catch (_) { /* 推送失败不影响工具 */ } }, 2000);
+    const text = (typeof humanToolText === 'function') ? humanToolText(label, args) : '';
+    hb = setInterval(() => { try { emit('working', { tool: label, text, sec: Math.round((Date.now() - t0) / 1000) }); } catch (_) { /* 推送失败不影响工具 */ } }, 2000);
     if (hb.unref) hb.unref();
   }
   try { return await p; } finally { if (hb) clearInterval(hb); console.log('[perf] 工具 ' + label + ' ' + (Date.now() - t0) + 'ms'); }
@@ -4867,7 +4873,7 @@ ${browserSt.installed && state.owner ? '【通用登录态处理链】首次打�
           const pr = parseToolArgs(tc.function.arguments);
           if (!pr.ok) return;
           if (intent && require('./aegnt-intent').guardCall(intent, nm, pr.args, state.steps.filter((s) => s.tool === 'browser' && s.ok))) return;
-          const pp = _timed(nm, executeTool(deps, modelKey, nm, pr.args, prompt, emit, state), emit);
+          const pp = _timed(nm, executeTool(deps, modelKey, nm, pr.args, prompt, emit, state), emit, pr.args);
           pp.catch(() => {});
           _prefetch.set(tc.id, pp);
         });
@@ -4913,7 +4919,7 @@ ${browserSt.installed && state.owner ? '【通用登录态处理链】首次打�
         let obs;
         let softFail = false;   // 工具没抛异常，但返回了 ok:false（browser）
         try {
-          const out = await (_prefetch.has(tc.id) ? _prefetch.get(tc.id) : _timed(name, executeTool(deps, modelKey, name, args, prompt, emit, state), emit));
+          const out = await (_prefetch.has(tc.id) ? _prefetch.get(tc.id) : _timed(name, executeTool(deps, modelKey, name, args, prompt, emit, state), emit, args));
           if (out && out.__final !== undefined) {
             const candidate = String(out.__final);
             const verdict = shouldSkipCritic(state, prompt, candidate)

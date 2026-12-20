@@ -652,7 +652,7 @@ function scrubSecrets(v) {
   if (g.password) s = s.split(g.password).join('{{GOOGLE_PASSWORD}}');
   if (g.email) s = s.split(g.email).join('{{GOOGLE_EMAIL}}');
   const ph = phoneNumber(); if (ph.number && ph.number.length >= 8) s = s.split(ph.number).join('{{PHONE}}');
-  return s;
+  return require('../core/redact').redact(s);   // 卡号/安全码/有效期等支付信息不进工具结果与日志
 }
 
 
@@ -1399,6 +1399,113 @@ async function captureTyped(page, el, txt, outEvents) {
     if (list.length < 30) list.push({ text: String(txt).slice(0, 200), url: page.url(), d });
   } catch (_) { /* 记录失败不影响打字本身 */ }
 }
+
+/* 轻量页面状态（纯填表等快路径用，不做整页 diagnosis）：网址/标题 + 页面上可见的校验/错误提示 + 表单字段填写概况。
+ * 这是「页面有没有报校验失败」的结构化证据，结果真实性校验靠它，不靠模型猜。 */
+function lightStateInPage() {
+  const vis = (el) => { try { const r = el.getBoundingClientRect(); const cs = getComputedStyle(el); return r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none'; } catch (_) { return false; } };
+  const msgs = [];
+  const sel = '[role="alert"],[aria-invalid="true"],.error,.errors,.invalid-feedback,[class*="error" i],[class*="invalid" i],[data-error]';
+  for (const el of document.querySelectorAll(sel)) {
+    if (msgs.length >= 8) break;
+    const t = String(el.innerText || el.getAttribute('data-error') || el.validationMessage || '').replace(/\s+/g, ' ').trim();
+    if (t && t.length <= 200 && vis(el) && !msgs.includes(t)) msgs.push(t);
+  }
+  const fields = [...document.querySelectorAll('input:not([type=hidden]),select,textarea')].filter(vis);
+  return {
+    url: location.href, title: document.title, validationMessages: msgs,
+    invalidFields: fields.filter((e) => e.getAttribute('aria-invalid') === 'true' || (e.validity && !e.validity.valid && e.value)).length,
+    filledFields: fields.filter((e) => String(e.value || '').length > 0).length, totalFields: fields.length,
+  };
+}
+async function lightPageState(page) {
+  try { return await page.evaluate(lightStateInPage); } catch (_) { return null; }
+}
+
+/* form_fill：一次填多个字段（label/autocomplete/name/placeholder 匹配，含 iframe）。
+ * fields: [{label|name|autocomplete|selector, value}] 或 {标签: 值}。回每字段状态，绝不回显值本身（只报长度）。 */
+function formFillInPage(fields) {
+  const vis = (el) => { try { const r = el.getBoundingClientRect(); const cs = getComputedStyle(el); return r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none' && !el.disabled; } catch (_) { return false; } };
+  const norm = (x) => String(x || '').toLowerCase().replace(/[\s_\-*:：]/g, '');
+  const labelOf = (el) => {
+    const parts = [el.getAttribute('aria-label'), el.placeholder, el.name, el.id, el.autocomplete];
+    try { if (el.labels) for (const l of el.labels) parts.push(l.innerText); } catch (_) {}
+    const wrap = el.closest('label'); if (wrap) parts.push(wrap.innerText);
+    return parts.filter(Boolean).join(' ');
+  };
+  const cands = [...document.querySelectorAll('input:not([type=hidden]):not([type=submit]):not([type=button]),select,textarea,[contenteditable="true"]')].filter(vis);
+  const used = new Set();
+  const setVal = (el, value) => {
+    el.focus();
+    if (el.tagName === 'SELECT') {
+      const opt = [...el.options].find((o) => o.value === value || o.text.trim() === value) || [...el.options].find((o) => o.text.trim().toLowerCase().includes(String(value).toLowerCase()));
+      if (!opt) return false;
+      el.value = opt.value;
+    } else if (el.type === 'checkbox' || el.type === 'radio') {
+      el.checked = value === true || /^(true|1|yes|on|是)$/i.test(String(value));
+    } else if (el.isContentEditable) {
+      el.innerText = String(value);
+    } else {
+      const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value');
+      if (setter && setter.set) setter.set.call(el, String(value)); else el.value = String(value);
+    }
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    el.blur();
+    return true;
+  };
+  return fields.map((f) => {
+    const want = norm(f.autocomplete || f.label || f.name || '');
+    let best = null, bestScore = 0, via = '';
+    for (const el of cands) {
+      if (used.has(el)) continue;
+      let score = 0, how = '';
+      if (f.selector) { try { if (el.matches(f.selector)) { score = 100; how = 'selector'; } } catch (_) {} }
+      if (!score && f.autocomplete && norm(el.autocomplete) === norm(f.autocomplete)) { score = 90; how = 'autocomplete'; }
+      if (!score && want) {
+        const lab = norm(labelOf(el));
+        if (lab && lab === want) { score = 80; how = 'label'; }
+        else if (lab && (lab.includes(want) || want.includes(lab))) { score = 60; how = 'label~'; }
+        else if (norm(el.name) === want || norm(el.id) === want) { score = 70; how = 'name'; }
+      }
+      if (score > bestScore) { best = el; bestScore = score; via = how; }
+    }
+    const label = String(f.label || f.autocomplete || f.name || f.selector || '');
+    if (!best) return { label, matched: false };
+    used.add(best);
+    const okSet = setVal(best, f.value);
+    const nowVal = best.isContentEditable ? best.innerText : best.value;
+    return {
+      label, matched: true, via, filled: okSet && String(nowVal == null ? '' : nowVal).length > 0,
+      valueLen: String(nowVal == null ? '' : nowVal).length,
+      valid: best.validity ? !!best.validity.valid : true,
+      validationMessage: best.validationMessage ? String(best.validationMessage).slice(0, 120) : '',
+      fieldLabel: labelOf(best).replace(/\s+/g, ' ').trim().slice(0, 60),
+    };
+  });
+}
+async function formFill(page, a, outEvents, dev) {
+  let fields = a.fields || a.values || a.data || [];
+  if (fields && !Array.isArray(fields) && typeof fields === 'object') fields = Object.entries(fields).map(([label, value]) => ({ label, value }));
+  if (!Array.isArray(fields) || !fields.length) throw new Error('form_fill 需要 fields: [{label:"卡号",value:"…"},…]（也可用 autocomplete/name/selector 定位）');
+  fields = fields.slice(0, 30).map((f) => Object.assign({}, f, { value: fillSecrets(f.value == null ? f.text || '' : f.value, dev) }));
+  const frames = page.frames ? page.frames() : [page.mainFrame()];
+  const results = fields.map((f) => ({ label: String(f.label || f.autocomplete || f.name || f.selector || ''), matched: false }));
+  for (const fr of frames) {
+    const pendingIdx = results.map((r, i) => (r.matched ? -1 : i)).filter((i) => i >= 0);
+    if (!pendingIdx.length) break;
+    let got = null;
+    try { got = await fr.evaluate(formFillInPage, pendingIdx.map((i) => fields[i])); } catch (_) { got = null; }
+    if (!got) continue;
+    let host = ''; try { host = new URL(fr.url()).hostname; } catch (_) {}
+    got.forEach((r, k) => { if (r && r.matched) results[pendingIdx[k]] = Object.assign({}, r, { frame: host }); });
+  }
+  if (outEvents) (outEvents.formFields = outEvents.formFields || []).push(...results);
+  const done = results.filter((r) => r.matched && r.filled).length;
+  return 'form_fill：填好 ' + done + '/' + results.length + ' 个字段 ' + JSON.stringify(results);
+}
+
 async function doAction(page, a, outEvents, shots, wait, dev) {
   wait = wait || ((o) => sleep((o && o.floor) || 300));
   let type = String(a.type || a.action || '').toLowerCase();
@@ -1446,6 +1553,7 @@ async function doAction(page, a, outEvents, shots, wait, dev) {
     return 'tapped (' + Math.round(pt.x) + ',' + Math.round(pt.y) + ') → ' + target;
   }
   if (type === 'swipe') { const t0 = Date.now(); const m = await swipeAction(page, a); await wait({ since: t0, floor: 400, max: 3000 }); return m; }
+  if (type === 'form_fill' || type === 'fill_form') { return await formFill(page, a, outEvents, dev); }
   if (type === 'type' || type === 'fill') {
     const txt = fillSecrets(a.text == null ? a.value || '' : a.text, dev);
     if (a.ref != null) {
@@ -1728,7 +1836,7 @@ async function doAction(page, a, outEvents, shots, wait, dev) {
     return 'upload: 已上传 ' + sz + (shownName ? ' ' + shownName : '') + '（来源 ' + src + '）→ ' + how + '。' + proof + '。网页自己不接受的格式会被页面拒收，以页面显示为准';
   }
   if (type === 'screenshot') { shots.push({ label: a.label || '' }); return 'screenshot queued'; }
-  throw new Error('不支持的动作：' + type + '（支持 elements/phone_fill/sms_code/sms_read/click/tap/swipe/gesture/long_press/double_tap/drag/path/pinch/rotate/wheel/pointer_down/pointer_up/key_down/key_up/mouse_move/right_click/type/press/select/hover/wait/wait_done/read_reply/new_tab/switch_tab/list_tabs/close_tab/scroll/goto/eval/screenshot/download_image/download_file/upload/solve_captcha/solve_slider/sms_code/login/handoff/viewport/close_page/close）');
+  throw new Error('不支持的动作：' + type + '（支持 elements/form_fill/phone_fill/sms_code/sms_read/click/tap/swipe/gesture/long_press/double_tap/drag/path/pinch/rotate/wheel/pointer_down/pointer_up/key_down/key_up/mouse_move/right_click/type/press/select/hover/wait/wait_done/read_reply/new_tab/switch_tab/list_tabs/close_tab/scroll/goto/eval/screenshot/download_image/download_file/upload/solve_captcha/solve_slider/sms_code/login/handoff/viewport/close_page/close）');
 }
 
 // ---------- download_file：把网页上任意格式的文件下载到服务器临时目录（不限大小），由 agent 存进文件库 ----------
@@ -2023,6 +2131,17 @@ async function takeShot(page, fullPage, label, kept) {
  * 返回：{ ok, finalUrl, title, status, actionLog[], consoleErrors[], pageErrors[], failedRequests[], badResponses[], dialogs[], diagnosis{}, screenshots:[{label,dataUrl}] } */
 const PREOPEN = new Map();   // owner#slot -> 预开中的 promise：执行员随后调用 browser 时等它开完再复用同一窗口，不并发抢同一页面
 async function preopenLive(o) {   // 任务派活即预开：先把窗口拉起来并开始加载目标页，执行员模型思考期间画面已经在推了
+  // 同站已有存活窗口（任何 slot）：复用它。已在深层页（结账等）且目标是首页 → 只聚焦推画面，绝不 goto 首页丢状态、不开新窗口。
+  if (LIVE && o.owner && o.url && typeof LIVE.findSameSite === 'function') {
+    const ex = LIVE.findSameSite(String(o.owner), o.url);
+    if (ex && !ex.closed) {
+      ex.touchActive();
+      if (typeof o.emit === 'function') { try { o.emit('live', { sid: ex.id, slot: ex.slot, w: ex.vw, h: ex.vh, reused: true, mode: ex.touch ? 'mobile' : 'desktop' }); } catch (_) { /* 推送失败不影响复用 */ } }
+      const cur = LIVE.sessionUrl(ex);
+      if (LIVE.shouldSkipGoto(cur, o.url)) return { ok: true, finalUrl: cur, reused: true, slot: ex.slot, live_window_reused: true };
+      o = Object.assign({}, o, { slot: ex.slot });   // 同站但要去具体页：在原窗口导航，不开新窗口
+    }
+  }
   const key = String(o.owner) + '#' + (o.slot || 1);
   if (PREOPEN.has(key)) return PREOPEN.get(key);
   const p = run({ url: o.url, window: o.slot, actions: [] }, { live: { owner: o.owner, developer: !!o.developer, view: o.view || { w: 390, h: 844 }, emit: o.emit }, preopen: true })
@@ -2054,7 +2173,7 @@ async function _runInner(args, opts) {
   const ckOwner = liveOpt ? liveOpt.owner : (opts && opts.owner && opts.owner !== 'anon' ? String(opts.owner) : null);   // 后台任务没有实时窗口，但调用方给了 owner：同样把这个用户保存的登录态载入它的无痕上下文（以前只给实时窗口载入，任务浏览器永远没登录态、撞登录墙空转）
   const dev = !!(opts && (opts.developer || (opts.live && opts.live.developer)));   // 只有开发者能用测试账号 / 谷歌账号
   const winGiven = args.window != null && String(args.window).trim() !== '';   // AI 指定了窗口编号（1、2…）：同一个账号可以同时开多个互相独立的窗口
-  const slot = LIVE && typeof LIVE.normSlot === 'function' ? LIVE.normSlot(args.window) : 1;
+  let slot = LIVE && typeof LIVE.normSlot === 'function' ? LIVE.normSlot(args.window) : 1;
   let LS = liveOpt ? await LIVE.byOwnerAsync(liveOpt.owner, slot) : null;                              // 这个账号已有的实时窗口：接着用（登录态还在）
   const hasUrl = !!String(args.url || '').trim();
   const reqActs = Array.isArray(args.actions) ? args.actions : [];
@@ -2062,15 +2181,15 @@ async function _runInner(args, opts) {
   const onlyClose = (args.close === true || reqActs.some(isCloseAct)) && !hasUrl && reqActs.every(isCloseAct);
   if (onlyClose) {   // 只是要关浏览器：不用启动 Chrome、不用截图，直接把实时窗口关掉
     const emit = opts && opts.live && typeof opts.live.emit === 'function' ? opts.live.emit : null;
-    // 指定了窗口编号 = 只关这一个；没指定 = 关这个账号所有的窗口（用户说「关闭浏览器」）
-    const targets = !liveOpt ? [] : (winGiven ? (LS ? [LS] : []) : (typeof LIVE.listByOwner === 'function' ? LIVE.listByOwner(liveOpt.owner) : (LS ? [LS] : [])));
+    // 指定了窗口编号 = 只关这一个（任务只能关自己租约的窗口，window 由租约强制）；没指定默认只关聊天窗口 1，绝不连带关任务窗口
+    const targets = !liveOpt ? [] : (LS ? [LS] : []);
     if (!targets.length) return { ok: true, closed: false, actionLog: [], note: '当前没有开着的浏览器窗口，所以没有执行关闭（不要告诉用户「已经关闭」，如实说本来就没有开着的浏览器）。' };
     for (const t of targets) {
       const sid = t.id;
       await t.close('ai');
       if (emit) { try { emit('live_closed', { sid, slot: t.slot }); } catch (_) { /* [P0] 故意忽略：aegnt/aegnt-browser 辅助操作失败不影响主流程 */ } }
     }
-    const still = !!(LIVE && LIVE.byOwner(liveOpt.owner, winGiven ? slot : undefined));
+    const still = !!(LIVE && LIVE.byOwner(liveOpt.owner, slot));
     return { ok: !still, closed: !still, live_window_closed: !still, actionLog: [still ? '1. ✗ 关闭后窗口仍然存在' : '1. ✓ 已关闭浏览器窗口' + (targets.length > 1 ? '（共 ' + targets.length + ' 个）' : '') + '（页面和登录状态已一起清除，前端窗口已移除）'] };
   }
   if (args.close === true && !reqActs.some(isCloseAct)) args = Object.assign({}, args, { actions: reqActs.concat([{ type: 'close' }]) });   // close:true 等同在动作最后加一个 close
@@ -2085,15 +2204,34 @@ async function _runInner(args, opts) {
   }
   const hasUrl2 = !!String(args.url || '').trim();
   if (!hasUrl2 && !LS) throw new Error('缺少 url（没有可接着用的页面）');
-  const url = hasUrl2 ? checkUrl(args.url) : '';
+  let url = hasUrl2 ? checkUrl(args.url) : '';
+  let reuseNote = '';
+  if (url && liveOpt && LIVE && typeof LIVE.findSameSite === 'function') {
+    // 跨 slot 同站复用：别的窗口已在同站（尤其深层页如结账）→ 用那个窗口，不在新 slot 重走首页
+    const ex = LIVE.findSameSite(liveOpt.owner, url);
+    if (ex && ex !== LS && (!LS || LIVE.shouldSkipGoto(LIVE.sessionUrl(ex), url) || !LIVE.sameSite(LIVE.sessionUrl(LS), url))) {
+      LS = ex; slot = ex.slot;
+      reuseNote = '复用窗口 ' + ex.slot + ' 里已打开的同站页面（' + clip(LIVE.sessionUrl(ex), 100) + '），没有新开窗口';
+    }
+    if (LS && LIVE.shouldSkipGoto(LIVE.sessionUrl(LS), url)) {
+      reuseNote = (reuseNote ? reuseNote + '；' : '') + '当前已在同站深层页，只聚焦不重导航回首页（避免丢结账/表单状态）';
+      url = '';
+    }
+  }
   let mobile = String(args.viewport || (liveOpt ? 'desktop' : 'mobile')).toLowerCase() !== 'desktop';   // 聊天里有实时窗口：默认 PC 页面；AI 明确要 mobile 才用手机尺寸
   await acquire(opts && opts.queueMs);   // 调用方可限制排队时长（默认 AEGNT_BROWSER_QUEUE_MS）
+  if (liveOpt && LIVE && (!LS || LS.closed)) {   // 排队期间可能已有并发调用把窗口开好/换掉：重查，别再开一个把已有窗口顶掉
+    const again = await LIVE.byOwnerAsync(liveOpt.owner, slot).catch(() => null)
+      || (url && typeof LIVE.findSameSite === 'function' ? LIVE.findSameSite(liveOpt.owner, url) : null);
+    if (again && !again.closed) { LS = again; slot = again.slot; if (url && LIVE.shouldSkipGoto(LIVE.sessionUrl(LS), url)) url = ''; }
+  }
   if (opts && typeof opts.onAcquired === 'function') { try { opts.onAcquired(); } catch (_) { /* 回调出错不影响本次调用 */ } }   // 通知调用方「已经拿到浏览器名额」：它的运行时限从这里才开始算，不把排队时间算进去
   const tRun = Date.now();
   let page, iso, reused = false;
   let deadline = Date.now() + 85000;
   const out = { ok: true, requestedUrl: url || '（接着用当前页面）', viewport: '', actionLog: [], consoleErrors: [], pageErrors: [], failedRequests: [], badResponses: [], dialogs: [], screenshots: [] };
   if (lostNote) { out.session_lost = lostNote; out.actionLog.push('0. ⚠ ' + lostNote); }
+  if (reuseNote) out.actionLog.push('0. ✓ ' + reuseNote);
   const offs = [];
   const on = (ev, fn) => { page.on(ev, fn); offs.push([ev, fn]); };
   let keepLive = false;
@@ -2188,13 +2326,17 @@ async function _runInner(args, opts) {
       if (liveOpt) {
         const vpn = page.viewport();
         LS = await LIVE.open({ owner: liveOpt.owner, slot, developer: liveOpt.developer, page, ctx: iso.ctx, vw: vpn.width, vh: vpn.height, touch: !!vpn.hasTouch });
-        if (LS) { iso = null; LS.bind = Object.assign({}, planBind); }   // 页面和上下文交给实时会话管（任务结束后不关）；记下每个网站载入的是哪个账号
+        if (LS && LS.page !== page) {   // 并发下已有同 slot 会话：open 复用了它，新建的页面关掉，改用已有会话的页面
+          await closeIsolated(iso); iso = null; page = LS.page; reused = true;
+          if (url && LIVE.shouldSkipGoto(LIVE.sessionUrl(LS), url)) url = '';
+        } else if (LS) { iso = null; LS.bind = Object.assign({}, planBind); }   // 页面和上下文交给实时会话管（任务结束后不关）；记下每个网站载入的是哪个账号
       }
     }
     out.viewport = (mobile ? 'mobile ' : 'desktop ') + page.viewport().width + '×' + page.viewport().height;
     if (LS) {
       LS.aiBegin(); keepLive = true;
       if (liveOpt && typeof liveOpt.emit === 'function') { try { liveOpt.emit('live', { sid: LS.id, slot: LS.slot, w: LS.vw, h: LS.vh, reused, mode: LS.touch ? 'mobile' : 'desktop' }); } catch (_) { /* [P0] 故意忽略：aegnt/aegnt-browser 辅助操作失败不影响主流程 */ } }
+      out.window_slot = LS.slot;
       out.live_window = '（窗口 ' + LS.slot + '）用户已在聊天里看到这个浏览器的实时画面，也可以自己点击、输入。需要用户亲自操作（登录、扫码、支付确认、你解不了的验证码）时，用 {"type":"handoff","message":"请登录后点交还"} 动作请用户接管，等他交还后继续；不要索要密码。窗口在本次任务结束后还会保留几分钟，下次调用 browser 时 url 留空即可接着用当前页面（登录态还在）。';
     }
     on('console', (m) => {
@@ -2305,6 +2447,8 @@ async function _runInner(args, opts) {
       try { await armDownloads(page, ensureDlDir()); autoDlArmed = true; } catch (_) { /* 设不上就按原来的流程，不影响点击本身 */ }
     }
     let closedNow = false, stBefore = null, interacted = false, lastInteractAt = 0;
+    const actTypeOf = (x) => String((x && (x.type || x.action)) || '').toLowerCase();
+    const pureFill = actions.length > 0 && actions.every((x) => /^(type|fill|form_fill|fill_form)$/.test(actTypeOf(x)));   // 纯填表无提交：走快路径（不 probeBusy/waitDone/整页 diagnosis，截图只在报错或显式要求时）
     for (let i = 0; i < actions.length; i++) {
       if (LS) deadline += await LS.aiWait();   // 用户接管时在这里等；等的时间不算进总时限
       followTab();   // 页面里新开了标签页 / 弹窗，窗口已经切过去了：后面的动作也在新页面上做
@@ -2458,7 +2602,7 @@ async function _runInner(args, opts) {
         out.actionLog.push((i + 1) + '. ✓ ' + msg);
         if (closedNow) break;
         followTab();
-        if (LS && !LS.closed) LS.snap(true).catch(() => {});   // 每做完一个动作，主动截一张最新画面推给小窗（不等 Chrome 的推流）
+        if (LS && !LS.closed && !pureFill) LS.snap(true).catch(() => {});   // 每做完一个动作主动截最新画面推小窗；纯填表跳过（推流本身在走，截图只拖慢）
         if (act && String(act.type).toLowerCase() === 'screenshot') out.screenshots.push({ label: act.label || ('步骤' + (i + 1)), dataUrl: await takeShot(page, args.full_page, act.label || ('步骤' + (i + 1)), true) });
       } catch (e) {
         out.ok = false;
@@ -2474,7 +2618,7 @@ async function _runInner(args, opts) {
     } else {
       // 点击 / 滑动之后：多等一会儿再取状态和截图（以前点完马上截，弹窗还没出来就看漏了），并用 eval 读页面真实状态跟点击前对比
       if (interacted && out.ok !== false) {
-        await wait({ since: lastInteractAt, floor: 700, min: 250, max: 3500 });
+        await wait({ since: lastInteractAt, floor: 150, min: 120, max: 3500 });   // verify 保底等待 150ms（页面真在变时 settle 会等安静，不靠固定长等）
         out.verify = stateVerify(stBefore, await pageState(page));
       }
       if (autoDlArmed && dlDir && !(out.file_downloads || []).length) {   // 点击触发了下载（没写 download_file）：把落在下载目录里的文件自动收下，省得模型去文件库 / 服务器上到处找
@@ -2492,7 +2636,7 @@ async function _runInner(args, opts) {
       }
       followTab();
       // 页面还在生成（聊天网站的回复没出完）：多等一会儿再返回，别让 AI 拿着半截内容下结论
-      if (out.ok !== false && (interacted || actions.length)) {
+      if (out.ok !== false && !pureFill && (interacted || actions.length)) {   // 纯填表无提交：不 probeBusy/waitDone
         let b = await probeBusy(page);
         if (b.busy) {
           const room = liveOpt ? 25000 : Math.max(0, Math.min(25000, tRun + 78000 - Date.now()));
@@ -2504,13 +2648,20 @@ async function _runInner(args, opts) {
       out.finalUrl = page.url();
       await authWallCheck(page, out, liveOpt, 2000);   // 点发送之后才弹的登录墙也在这里处理（截图之前）
       await siteLogin(4000);   // 截图和诊断之前再确认一次登录状态（等关键元素画出来再截图）
-      try { out.diagnosis = await page.evaluate(diagnoseInPage, page.viewport().width); } catch (e) { out.diagnosis = { error: clip(e.message, 200) }; }
+      if (out.actionLog.formFields) { out.form_fields = out.actionLog.formFields; delete out.actionLog.formFields; }
+      out.page_state = await lightPageState(page);   // 结构化页面证据（校验提示/字段概况），结果真实性校验用
+      if (pureFill) {
+        out.diagnosis = { title: (out.page_state && out.page_state.title) || '', visibleText: ((out.page_state && out.page_state.validationMessages) || []).join('；'), light: true };
+      } else {
+        try { out.diagnosis = await page.evaluate(diagnoseInPage, page.viewport().width); } catch (e) { out.diagnosis = { error: clip(e.message, 200) }; }
+      }
       const blk = classifyBlocked(out.status, out.diagnosis && out.diagnosis.title, out.diagnosis && out.diagnosis.visibleText);
       if (blk) { out.blocked = blk; out.actionLog.push('⛔ 页面被网站风控拦下（' + blk.kind + '）：' + blk.hint); }
       const tShot = Date.now();
       // 页面上有滑块 / 拼图验证码时：就算模型传了 screenshot:false 也要截图（它得看着图才知道缺口在哪），再附一张放大的验证码特写
       const capBox = SLIDER ? await SLIDER.detect(page) : null;
-      if ((args.screenshot !== false || capBox) && out.screenshots.length < 3) out.screenshots.push({ label: '最终状态', dataUrl: await takeShot(page, args.full_page, '最终状态', !!args.full_page) });
+      const wantShot = pureFill ? (args.screenshot === true || out.ok === false || !!capBox) : (args.screenshot !== false || capBox);   // 纯填表：截图只在提交后/报错/显式要求
+      if (wantShot && out.screenshots.length < 3) out.screenshots.push({ label: '最终状态', dataUrl: await takeShot(page, args.full_page, '最终状态', !!args.full_page) });
       if (capBox) {
         const cu = await SLIDER.closeup(page, capBox);
         if (cu) out.screenshots.push({ label: '验证码特写', dataUrl: cu });   // 放最后：下一轮喂给模型的是最后一张
@@ -2526,7 +2677,7 @@ async function _runInner(args, opts) {
       let recovered = false;   // 站点跳转时 Chrome 会换新标签页、旧页面随之关闭：窗口里还有活页面就保留会话，不要把整个 Chrome 杀掉
       if (LS && !LS.closed) { try { recovered = await LS.ensurePage(); } catch (_) { /* [P0] 故意忽略：aegnt/aegnt-browser 辅助操作失败不影响主流程 */ } }
       if (recovered) out.actionLog.push('⚠ 页面在操作过程中被站点跳转 / 换了标签页，已切到新页面（会话保留）；请先看当前页面状态，再决定要不要重做刚才的动作');
-      else { keepLive = false; if (LS) await LS.close('error'); await closeBrowser(); }
+      else { keepLive = false; if (LS) await LS.close('error'); }   // 单页错误只关这个会话，绝不 closeBrowser 全局（别的窗口还在用）
     }
   } finally {
     if (isAborted() && dlDir && !(out.file_downloads || []).length) { try { fs.rmSync(dlDir, { recursive: true, force: true }); } catch (__e) { /* [P0] 故意忽略：aegnt/aegnt-browser 辅助操作失败不影响主流程 */ swallow('aegnt-browser.rmSync', __e); } }   // 取消了而且没有刚下完的文件：把下载目录一起清掉
@@ -2659,16 +2810,17 @@ async function exportCookies(url, waitMs) {
 async function sniffViaLive(owner, url, waitMs, live) {
   if (!LIVE || !owner) return null;
   url = checkUrl(url);
-  let LS = LIVE.byOwner(String(owner));
+  let LS = null;
   let opened = false;   // 这个窗口是不是本次自己打开的：是的话解析完自动关掉；用户原来开着的窗口不动
-  if (LS && (LS.closed || LS.aiRunning || !LS.page)) return null;
-  if (!LS) {
-    if (!live || !live.owner || !LIVE.available()) return null;
-    try { await run({ url: 'https://www.douyin.com/', actions: [] }, { live }); } catch (_) { /* [P0] 故意忽略：aegnt/aegnt-browser 辅助操作失败不影响主流程 */ }   // 走和「打开浏览器」同一套流程：开实时窗口、载入你导入的登录 Cookie、聊天里能看到
-    LS = LIVE.byOwner(String(owner));
-    if (!LS || LS.closed || !LS.page) return null;
-    opened = true;
-  }
+  // 已有用户窗口：绝不导航它去解析（会把用户正在看的结账/表单页带走）。有空闲 slot 就在新窗口解析，没有才返回 null 走后台。
+  const usedSlots = new Set((LIVE.listByOwner ? LIVE.listByOwner(String(owner)) : []).map((x) => x.slot));
+  const freeSlot = [1, 2, 3].find((n) => !usedSlots.has(n));
+  if (!freeSlot) return null;
+  if (!live || !live.owner || !LIVE.available()) return null;
+  try { await run({ url: 'https://www.douyin.com/', actions: [], window: freeSlot }, { live }); } catch (_) { /* [P0] 故意忽略：aegnt/aegnt-browser 辅助操作失败不影响主流程 */ }
+  LS = LIVE.byOwner(String(owner), freeSlot);
+  if (!LS || LS.closed || !LS.page) return null;
+  opened = true;
   const page = LS.page;
   const found = { detail: null, media: [], title: '', cookies: [], ua: '', via: 'live' };
   const findDetail = (o, depth) => {
@@ -2797,4 +2949,4 @@ async function releaseIdlePages() {
   } catch (_) { /* [P0] 故意忽略：aegnt/aegnt-browser 辅助操作失败不影响主流程 */ }
 }
 
-module.exports = { classifyBlocked, shootViews, pauseLiveRender, _shots: SHOTS, _takeShot: takeShot, _phoneFill: phoneFill, _selectOption: selectOption, _doAction: (...x) => doAction(...x), _listElements: listElements, ocrCaptcha, toAvatarJpeg, launchWithProfile, sniffViaLive, exportCookies, status, run, preopenLive, sentLedgerSection, _send: { SEND_ALS, sendGuard, sendMarkTyped, sendMarkClicked, sendMarkNav, sendState, pacerGate }, closeBrowser, warm, INSTALL_HINT, testAccount, probeAlive, releaseIdlePages };
+module.exports = { _formFillInPage: formFillInPage, _lightStateInPage: lightStateInPage, classifyBlocked, shootViews, pauseLiveRender, _shots: SHOTS, _takeShot: takeShot, _phoneFill: phoneFill, _selectOption: selectOption, _doAction: (...x) => doAction(...x), _listElements: listElements, ocrCaptcha, toAvatarJpeg, launchWithProfile, sniffViaLive, exportCookies, status, run, preopenLive, sentLedgerSection, _send: { SEND_ALS, sendGuard, sendMarkTyped, sendMarkClicked, sendMarkNav, sendState, pacerGate }, closeBrowser, warm, INSTALL_HINT, testAccount, probeAlive, releaseIdlePages };

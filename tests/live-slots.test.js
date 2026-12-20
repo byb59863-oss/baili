@@ -50,15 +50,31 @@ describe('live 多窗口', () => {
     assert.equal(LIVE.byOwner('u2'), null);
   });
 
-  test('再开同一个编号只替换它自己，另一个窗口不受影响', async () => {
+  test('再开同一个编号默认复用已有窗口不关它，显式 replace 才替换', async () => {
     const before2 = LIVE.byOwner('u1', 2);
     const old1 = LIVE.byOwner('u1', 1);
-    const new1 = await openSlot('u1', 1);
+    const again = await openSlot('u1', 1);
+    assert.equal(again.id, old1.id, '默认不 close 已有同 slot（结账页不能被带走）');
+    assert.equal(old1.closed, false);
+    const new1 = await LIVE.open({ owner: 'u1', slot: 1, replace: true, developer: false, page: mkPage(), ctx: mkCtx(), vw: 1280, vh: 800, touch: false });
     assert.notEqual(new1.id, old1.id);
     assert.equal(old1.closed, true);
     assert.equal(before2.closed, false);
     assert.equal(LIVE.byOwner('u1', 2), before2);
     assert.equal(LIVE.listByOwner('u1').length, 2);
+  });
+
+  test('同站查找/深层页/保留期保护', async () => {
+    const s1 = LIVE.byOwner('u1', 1);
+    s1.url = 'https://example.com/checkout';
+    assert.equal(LIVE.findSameSite('u1', 'https://example.com/'), s1);
+    assert.equal(LIVE.findSameSite('u1', 'https://other.org/'), null);
+    assert.equal(LIVE.isDeepPage('https://example.com/checkout'), true);
+    assert.equal(LIVE.shouldSkipGoto('https://example.com/checkout', 'https://example.com/'), true);
+    assert.equal(LIVE.shouldSkipGoto('https://example.com/', 'https://example.com/checkout'), false);
+    s1.retain(30 * 60 * 1000);
+    assert.equal(s1.isProtected(), true, '保留期内不淘汰');
+    assert.ok(s1.retainUntil > Date.now() + 29 * 60 * 1000);
   });
 
   test('关掉其中一个：另一个还在；按编号找不到已关的', async () => {

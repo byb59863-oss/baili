@@ -23,7 +23,8 @@ const PER_OWNER_MAX = Math.max(1, Math.min(3, parseInt(process.env.AEGNT_WINDOWS
 const normSlot = (v) => { const n = Math.floor(Number(v)); return Number.isFinite(n) && n >= 1 ? Math.min(n, PER_OWNER_MAX) : 1; };   // 窗口编号：1 ~ PER_OWNER_MAX，没给 / 不合法就是 1
 const IDLE_MS = (parseInt(process.env.AEGNT_LIVE_IDLE_SEC || '1800', 10) || 1800) * 1000;   // AI 不在跑、用户也没操作多久后自动关
 const HARD_MS = (parseInt(process.env.AEGNT_LIVE_HARD_SEC || '10800', 10) || 10800) * 1000;   // 单个会话最长存活（默认 3 小时；用环境变量 AEGNT_LIVE_HARD_SEC 调，单位秒）
-const TAKEOVER_MAX_MS = 5 * 60 * 1000;                                             // 用户接管最久等多久，超时自动交还给 AI
+const TAKEOVER_MAX_MS = 5 * 60 * 1000;
+const RETAIN_MS = 30 * 60 * 1000;   // 任务结束后窗口保留 30 分钟不淘汰（用户接着操作 / 看结果）                                             // 用户接管最久等多久，超时自动交还给 AI
 const MIN_FRAME_GAP = 70;                                                          // 两帧最小间隔（≈14fps 上限），省流量
 const GAPS = [70, 100, 170];                                                       // 画质档位对应的帧间隔（高 / 中 / 低）
 const BACKLOG_MAX = 400000;                                                        // 单个浏览器连接里积压超过这么多字节就暂缓发送（等它消化完再补发最新帧）
@@ -89,7 +90,7 @@ class Session {
     this.vp = null; this.ua = '';   // 这个窗口的「标准」视口 / UA：任何页面被切进来之前都要对齐到它，否则画面、截图裁剪、点击坐标会和页面实际尺寸对不上（扭曲）
     this.clients = new Set();
     this.aiRunning = false; this.taken = false; this.ask = '';
-    this.createdAt = Date.now(); this.lastActive = Date.now();
+    this.createdAt = Date.now(); this.lastActive = Date.now(); this.retainUntil = 0; this.hardAt = this.createdAt + HARD_MS;   // retainUntil：任务结束保留期（期内不淘汰）；hardAt：滑动硬寿命（有活动就往后滑）
     this.frame = null; this.frameSeq = 0; this.sentSeq = 0; this.lastSend = 0; this.pumpTimer = null;
     this.cdp = null; this.casting = false; this.closed = false;
     this.q = 1; this.auto = true;   // 画质档位 0 高 / 1 中 / 2 低；默认「自动」从「中」起步，网络好了再升
@@ -111,12 +112,14 @@ class Session {
   canInput() { return !this.closed && (!this.aiRunning || this.taken); }
   broadcast(obj) { const s = JSON.stringify(obj); for (const ws of this.clients) { try { if (ws.readyState === 1) ws.send(s); } catch (_) { /* [P0] 故意忽略：aegnt/aegnt-live 辅助操作失败不影响主流程 */ } } }
   pushStatus() { this.broadcast(this.status()); }
-  touchActive() { this.lastActive = Date.now(); }
+  touchActive() { this.lastActive = Date.now(); this.hardAt = Math.max(this.hardAt || 0, this.lastActive + HARD_MS); }   // 硬寿命滑动：还在用就不按创建时间杀
+  retain(ms) { this.retainUntil = Math.max(this.retainUntil || 0, Date.now() + (Number(ms) || RETAIN_MS)); this.touchActive(); }
+  isProtected(now) { const t = now || Date.now(); return !this.closed && (this.aiRunning || this.clients.size > 0 || t < (this.retainUntil || 0)); }   // 正在跑 / 有人看 / 保留期内：不淘汰
 
   // ---------- AI 一侧 ----------
   aiBegin() { this.aiRunning = true; this.taken = false; this.ask = ''; this.touchActive(); this.pushStatus(); }
   aiEnd() {
-    this.aiRunning = false; this.taken = false; this.ask = ''; this.touchActive(); this.pushStatus();
+    this.aiRunning = false; this.taken = false; this.ask = ''; this.retain(RETAIN_MS); this.pushStatus();   // 任务结束保留 30 分钟：画面不撤、窗口不被淘汰
     try { const u = String(this.page.url()); if (/^https?:/i.test(u)) this.lastUrl = u; } catch (_) { /* [P0] 故意忽略：aegnt/aegnt-live 辅助操作失败不影响主流程 */ }
     this._wake();
   }
@@ -643,10 +646,11 @@ async function open(o) {
   const owner = String(o.owner || '');
   if (!owner) return null;
   const slot = normSlot(o.slot);
-  const old = byOwner(owner, slot);   // 只替换同一个编号的窗口，别的编号的窗口不动
+  const old = byOwner(owner, slot);
+  if (old && !o.replace) return old;   // 默认不关已有同编号窗口：并发打开同一窗口直接复用（关了会把正在结账的页面带走）；只有显式 replace 才替换
   if (old) await old.close('replaced');
-  if (sessions.size >= MAX_LIVE) {   // 满了：关掉最久没动、且 AI 不在跑的那个
-    const idle = [...sessions.values()].filter((s) => !s.aiRunning).sort((a, b) => a.lastActive - b.lastActive)[0];
+  if (sessions.size >= MAX_LIVE) {   // 满了：只淘汰不受保护的（没在跑、没人看、不在保留期）；全受保护就返回 null，不抢
+    const idle = [...sessions.values()].filter((s) => !s.isProtected()).sort((a, b) => a.lastActive - b.lastActive)[0];
     if (!idle) return null;
     await idle.close('evicted');
   }
@@ -701,8 +705,9 @@ async function open(o) {
   s.reaper = setInterval(() => {
     if (s.closed) return clearInterval(s.reaper);
     const now = Date.now();
-    if (now - s.createdAt > HARD_MS) return s.close('timeout');
-    if (!s.aiRunning && now - s.lastActive > IDLE_MS) return s.close('idle');
+    if (s.isProtected(now)) { s.hardAt = Math.max(s.hardAt || 0, now + 60000); return; }   // 有人看/在跑/保留期：不回收，硬寿命往后滑
+    if (now > (s.hardAt || s.createdAt + HARD_MS)) return s.close('timeout');
+    if (!s.aiRunning && !s.clients.size && now - s.lastActive > IDLE_MS) return s.close('idle');
   }, 5000);
   s.reaper.unref && s.reaper.unref();
   s.onClose = () => clearInterval(s.reaper);
@@ -778,7 +783,7 @@ function attach(s, ws) {
   s.clients.add(ws);
   ws.seq = 0;   // 这个连接已经收到的最新帧序号（积压时用来判断谁落后了，补发给谁）
   ws.isAlive = true;
-  ws.on('pong', () => { ws.isAlive = true; });
+  ws.on('pong', () => { ws.isAlive = true; s.touchActive(); });   // 客户端还连着看：刷新活跃，不回收
   const hb = setInterval(() => { if (!ws.isAlive) { try { ws.terminate(); } catch (_) { /* [P0] 故意忽略：aegnt/aegnt-live 辅助操作失败不影响主流程 */ } return; } ws.isAlive = false; try { ws.ping(); } catch (_) { /* [P0] 故意忽略：aegnt/aegnt-live 辅助操作失败不影响主流程 */ } }, 25000);
   try { ws.send(JSON.stringify(Object.assign(s.status(), { t: 'hello' }))); } catch (_) { /* [P0] 故意忽略：aegnt/aegnt-live 辅助操作失败不影响主流程 */ }
   // 刚连上 / 重连：先把缓存的最后一帧发过去（马上有画面），再截一张最新的补上（缓存可能是旧的）
@@ -793,7 +798,7 @@ function attach(s, ws) {
     if (!m || typeof m !== 'object') return;
     if (m.t === 'ctl') { if (m.act === 'take') s.userTake(); else if (m.act === 'give') s.userGive(); else if (m.act === 'close') s.close('user'); return; }
     if (m.t === 'q') { s.setQuality(m.v); return; }
-    if (m.t === 'ping') { try { ws.send('{"t":"pong"}'); } catch (_) { /* [P0] 故意忽略：aegnt/aegnt-live 辅助操作失败不影响主流程 */ } return; }
+    if (m.t === 'ping') { s.touchActive(); try { ws.send('{"t":"pong"}'); } catch (_) { /* [P0] 故意忽略：aegnt/aegnt-live 辅助操作失败不影响主流程 */ } return; }
     if (pending > 300) return;   // 积压太多（网络卡 / 恶意刷）就丢
     pending++;
     q = q.then(() => s.input(m)).catch(() => {}).then(() => { pending--; });   // 输入必须按顺序执行（touchStart → touchMove → touchEnd）
@@ -807,4 +812,39 @@ function attach(s, ws) {
   ws.on('error', () => {});
 }
 
-module.exports = { available, open, byOwner, byOwnerAsync, listByOwner, normSlot, PER_OWNER_MAX, takeLost, get, count, closeAll, handleUpgrade, isPrivateHost, WS_PATH, MAX_LIVE };
+// ---------- 同站复用 ----------
+// 同站 = 同 registrable 域（a.example.com 与 example.com 算同站；不同子域的支付/结账页也算）。
+function siteKeyOf(url) {
+  try {
+    const h = new URL(String(url)).hostname.toLowerCase().replace(/^www\./, '');
+    const parts = h.split('.').filter(Boolean);
+    if (parts.length <= 2) return h;
+    // 二级公共后缀（com.cn 等）保留三段，其余保留两段
+    if (/^(com|net|org|gov|edu|ac)\.[a-z]{2}$/.test(parts.slice(-2).join('.'))) return parts.slice(-3).join('.');
+    return parts.slice(-2).join('.');
+  } catch (_) { return ''; }
+}
+const sameSite = (a, b) => { const ka = siteKeyOf(a), kb = siteKeyOf(b); return !!ka && ka === kb; };
+/** 深层页：路径不是首页（结账/详情/表单等已走进去的页面），重导航回首页会丢状态。 */
+function isDeepPage(url) {
+  try { const u = new URL(String(url)); return u.pathname.replace(/\/+$/, '').length > 0; } catch (_) { return false; }
+}
+function sessionUrl(s) {
+  try { const u = s && s.page && s.page.url && s.page.url(); if (u && /^https?:/i.test(u)) return u; } catch (_) { /* 页面刚关 */ }
+  return (s && s.url) || '';
+}
+/** 跨 slot 查同 owner 同站存活窗口（优先深层页，其次编号小）。没有返回 null。 */
+function findSameSite(owner, url) {
+  if (!siteKeyOf(url)) return null;
+  const list = listByOwner(owner).filter((s) => sameSite(sessionUrl(s), url));
+  if (!list.length) return null;
+  return list.sort((a, b) => (isDeepPage(sessionUrl(b)) - isDeepPage(sessionUrl(a))) || (a.slot - b.slot))[0];
+}
+/** 目标是首页而当前已在同站深层页：只聚焦不重导航。目标本身是具体深层 URL 且与当前不同则应导航。 */
+function shouldSkipGoto(currentUrl, targetUrl) {
+  if (!sameSite(currentUrl, targetUrl)) return false;
+  if (String(currentUrl).split('#')[0] === String(targetUrl).split('#')[0]) return true;
+  return isDeepPage(currentUrl) && !isDeepPage(targetUrl);
+}
+
+module.exports = { available, open, byOwner, byOwnerAsync, listByOwner, normSlot, PER_OWNER_MAX, takeLost, get, count, closeAll, handleUpgrade, isPrivateHost, WS_PATH, MAX_LIVE, RETAIN_MS, siteKeyOf, sameSite, isDeepPage, findSameSite, shouldSkipGoto, sessionUrl };

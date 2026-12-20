@@ -8,8 +8,11 @@ const crypto = require('crypto');
 const taskAtts = require('../core/task-atts');
 const TASK_SHAPE = require('./task-shape');
 const AGENT_EVENT_LOG = require('../aegnt/agent-event-log');
+const CORE_REDACT = require('../core/redact');
+const { humanToolText } = require('../core/tool-progress');
+const { verifyResultClaim } = require('./result-evidence');
 function redactAuditText(value) {
-  let text = AGENT_EVENT_LOG.redactText(String(value == null ? '' : value));
+  let text = CORE_REDACT.redact(AGENT_EVENT_LOG.redactText(String(value == null ? '' : value)));   // 含卡号/安全码/有效期邻近脱敏
   for (const [key, secret] of Object.entries(process.env)) {
     if (/(?:KEY|SECRET|PASS|TOKEN|CREDENTIAL|PRIVATE)/i.test(key) && secret && secret.length >= 8) text = text.split(secret).join('[REDACTED]');
   }
@@ -48,7 +51,7 @@ const EXTERNAL_RE = /发布|发帖|发送|发给|群发|下单|购买|支付|付
 const CHECK_RE = /^\s*(确认|核对|检查|查看|查询|记录|验证|统计|汇总|整理|计算|等待|准备|撰写|起草|写)/;   // 这类步骤只是看 / 写 / 等，不会对外产生影响
 /** 没有对话员给的标题时，从任务说明里取一个短标题：去掉括号补充、取第一句、最多 16 个字（Muse 的任务标题都是「制作互动水族箱网页」这种短句） */
 function shortTitle(prompt) {
-  let t = String(prompt || '').split('【对话背景')[0].replace(/\s+/g, ' ').trim();
+  let t = CORE_REDACT.redact(String(prompt || '')).split('【对话背景')[0].replace(/\s+/g, ' ').trim();   // 标题不带卡号等敏感信息
   t = t.replace(/[（(][^）)]*[）)]/g, '').replace(/^(请|帮我|麻烦|你)?(生成|制作|做|写|搜索并整理|搜索|查找|整理)\s*/, (m) => m);
   const first = t.split(/[。；;！!？?\n]/)[0].trim() || t;
   return (first.length > 16 ? first.slice(0, 16) + '…' : first) || '任务';
@@ -172,7 +175,7 @@ function parsePlan(text, fallback) {
 // 附件过滤（链接协议白名单，审计 SEC-09；下载卡片等无顶层链接的也保留）统一在 core/task-atts.js
 const readAtts = (s) => { try { const a = JSON.parse((s && s.atts) || '[]'); return taskAtts.cleanAtts(a); } catch (_) { return []; } };
 const readActions = (s) => { try { const a = JSON.parse((s && s.actions) || '[]'); return Array.isArray(a) ? a : []; } catch (_) { return []; } };
-const redact = (args, max = 400) => clip(JSON.stringify(args || {}, (k, v) => (/pass|token|secret|cookie|authorization|api_?key|验证码|密码/i.test(k) ? '***' : v)), max);
+const redact = (args, max = 400) => clip(CORE_REDACT.redact(JSON.stringify(CORE_REDACT.redactDeep(args || {}), (k, v) => (/pass|token|secret|cookie|authorization|api_?key|cvv|cvc|card|expir|验证码|密码|卡号|安全码|有效期/i.test(k) ? '***' : v))), max);   // tool args 字符串内容也打码（卡号在 value 里也拦）
 
 // 服务器清理属于高影响操作：模型的【步骤完成】不能代替真实命令执行和前后复查。
 const SERVER_CLEAN_RE = /(清理|删除|清除|移除|清空|释放|cleanup|remove|delete|purge)/i;
@@ -414,6 +417,8 @@ function createEngine({ store, runModel, now = Date.now, maxRunning = 3, perUser
     return { max: dyn.max, hot: !!g.hot, reason: g.reason || '' };
   }
   const runners = new Map();   // taskId -> { stop, abortController, sub, promise, inCall, beatAt, handoff }
+  const volatilePrompts = new Map();   // taskId -> 原始 prompt（仅内存，含用户给的卡号等）：落库的是打码版，执行用内存原版；重启后只剩打码版，需用户重给
+  const withVolatile = (t) => (t && volatilePrompts.has(t.id) ? Object.assign({}, t, { prompt: volatilePrompts.get(t.id) }) : t);
   const lives = new Map();     // taskId -> 这个任务的浏览器窗口 { sid, slot, w, h, mode }（只在内存里：重启后窗口本来就没了）
   const preserveLiveOnStop = new Set(); // 用户中途补充要求时保留同一浏览器会话，避免关窗后又从登录页重来
   let timer = null, ticking = false, closing = false, recovered = false;
@@ -529,7 +534,7 @@ function createEngine({ store, runModel, now = Date.now, maxRunning = 3, perUser
     const pendingAction = (d) => { const id = d && d.callId ? String(d.callId) : ''; if (id && actionsByCallId.has(id)) return actionsByCallId.get(id); return [...actions].reverse().find((x) => x && x.tool && x.ok === undefined && (!d || !d.tool || x.tool === d.tool)); };
     // 动作记录最多每 1.5 秒写一次库（以前每个工具调用 / 观察都整段回写最近 60 条，写放大随步数增长——审计 STORE-02）；结束时一定补写最后一次
     let keepTimer = null, keepDirty = false;
-    const flushKeep = () => { if (keepTimer) { clearTimeout(keepTimer); keepTimer = null; } if (!keepDirty) return; keepDirty = false; const json = JSON.stringify(actions.slice(-60)); save(() => store.updateStep(task.id, opts.stepIdx, { actions: json })); };
+    const flushKeep = () => { if (keepTimer) { clearTimeout(keepTimer); keepTimer = null; } if (!keepDirty) return; keepDirty = false; const json = JSON.stringify(CORE_REDACT.redactDeep(actions.slice(-60))); save(() => store.updateStep(task.id, opts.stepIdx, { actions: json })); };
     const keep = () => { keepDirty = true; if (!keepTimer) keepTimer = setTimeout(() => { keepTimer = null; flushKeep(); }, 1500); };
     // 预开浏览器：任务原话里有明确网址/站点时，不等执行员模型想完，先把窗口拉起来并开始加载页面（画面几秒内出现）；失败不影响任务本身
     if (preopen && opts.stepIdx !== undefined && !preopenedTasks.has(task.id)) { preopenedTasks.add(task.id); if (preopenedTasks.size > 500) preopenedTasks.clear(); try { Promise.resolve(preopen(task, (type, d) => liveEvent(task, ctl, type, d || {}, save))).catch(() => {}); } catch (_) { /* 预开失败就走原来的路 */ } }
@@ -542,7 +547,7 @@ function createEngine({ store, runModel, now = Date.now, maxRunning = 3, perUser
           else if (type === 'working' || type === 'note' || type === 'code' || type === 'reason') {
             // 内部思考、规划、推理片段与流式代码不进入用户任务日志；只保留不含规划措辞的短状态。
             if (type === 'working' && d && d.text) {
-              const status = clip(d.text, 160);
+              const status = clip(CORE_REDACT.redact(d.text), 160);
               if (!/(规划|计划|思考|推理|内部分析)/.test(status)) ctl.progress = status;
             }
             return;
@@ -569,7 +574,7 @@ function createEngine({ store, runModel, now = Date.now, maxRunning = 3, perUser
             }
           }
           else if (type === 'tool_call') {
-            ctl.progress = '';
+            ctl.progress = humanToolText(d.tool, d.args || {});   // 当前工具人话状态（由 args 生成、敏感打码），不清 progress
             const safeArgs = AGENT_EVENT_LOG.safeArgs(d.args || {});
             const a = { callId: String(d.callId || ''), tool: String(d.tool), args: redact(safeArgs, d.tool === 'server_ops' ? 1800 : 1200), startedAt: now() };
             if (d.agent) a.agent = clip(d.agent, 80);
@@ -619,7 +624,7 @@ function createEngine({ store, runModel, now = Date.now, maxRunning = 3, perUser
   }
 
   async function run(id, ctl) {
-    let task = await store.get(id);
+    let task = withVolatile(await store.get(id));
     if (!task) return;
     const set = (patch) => (ctl.stop ? false : store.update(id, patch, ['running']));
     const markProgress = async () => { const f = await store.get(id); if (f) await set({ prog_tok: (Number(f.tin) || 0) + (Number(f.tout) || 0) }); };   // 记下「最近一次有实际进展」时的累计 token，无进展熔断拿它当基线
@@ -637,7 +642,7 @@ function createEngine({ store, runModel, now = Date.now, maxRunning = 3, perUser
       }
       for (;;) {
         if (ctl.stop) return;
-        task = await store.get(id);
+        task = withVolatile(await store.get(id));
         if (!task || task.status !== 'running') return;
         steps = await store.steps(id);
         cur = steps.find((s) => s.status !== 'done');
@@ -688,7 +693,8 @@ function createEngine({ store, runModel, now = Date.now, maxRunning = 3, perUser
             }
           } catch (_) { /* 调整计划的 JSON 不对：忽略，按原计划做 */ }
         }
-        let mk = parseMarker(out.text); let summary = clip(String(out.text || '').replace(/【[^】]*】/g, '').trim(), 6000);
+        let mk = parseMarker(out.text); let summary = clip(CORE_REDACT.redact(String(out.text || '').replace(/【[^】]*】/g, '').trim()), 6000);
+        { const v = verifyResultClaim(summary, actions); if (v.corrected.length) { summary = clip(v.text, 6000); await store.log(id, '结果真实性校验：无页面证据的断言已改述为未确认（' + v.corrected.join(',') + '）'); } }
         const savedTaskFiles = await store.files(id);
         // 任务工作区中的文件（如网页、代码生成器产出的文件）直接挂到聊天结果，
         // 不要求模型再把 task_files 里的文件误当成 file_library 文件去发送。
@@ -845,7 +851,8 @@ function createEngine({ store, runModel, now = Date.now, maxRunning = 3, perUser
         }
       }
       const at = now(), id = crypto.randomBytes(12).toString('hex');
-      await store.insert({ id, user_sub: sub, title: input.title ? clip(String(input.title).replace(/\s+/g, ' '), 20) : shortTitle(prompt), prompt, type, goal, schedule,
+      if (CORE_REDACT.redact(prompt) !== prompt) volatilePrompts.set(id, prompt);   // 原文只留内存供本次执行，落库打码
+      await store.insert({ id, user_sub: sub, title: input.title ? clip(CORE_REDACT.redact(String(input.title)).replace(/\s+/g, ' '), 20) : shortTitle(prompt), prompt: CORE_REDACT.redact(prompt), type, goal: CORE_REDACT.redact(goal), schedule,
         status: schedule ? 'waiting' : 'queued', memo: schedule ? '等到时间开始' : '排队中', ask_before: 0, auto_resume: input.autoResume === false ? 0 : 1,
         model: String(input.model || '').slice(0, 100), conv: String(input.conv || '').slice(0, 64), session, host: String(host || '').slice(0, 190), next_run_at: schedule ? nextRun(schedule, at) : 0, created_at: at, updated_at: at });
       await store.log(id, '任务已创建');
@@ -863,10 +870,10 @@ function createEngine({ store, runModel, now = Date.now, maxRunning = 3, perUser
       const sent = [];
       for (const s of steps) for (const a of readActions(s)) if (a.ok && SENT.test(a.tool)) sent.push({ step: s.idx + 1, tool: a.tool, out: clip(a.out, 200) });
       const doneSteps = steps.filter((s) => s.status === 'done' && s.result);
-      return Object.assign(view(t, steps, extra(t)), { prompt: t.prompt,
-        steps: steps.map((s) => ({ idx: s.idx, title: s.title, status: s.status, external: !!s.external, attempts: Number(s.attempts) || 0, updatedAt: Number(s.updated_at) || 0, result: clip(s.result, 6000), actions: readActions(s).slice(-60), atts: readAtts(s) })),
-        logs: await store.logs(t.id), files: fileRows.map((f) => f.name), fileInfo: fileRows.map((f) => ({ name: f.name, size: Number(f.size) || 0, step: Number(f.step_idx) + 1 })),
-        deliver: { text: doneSteps.length ? doneSteps[doneSteps.length - 1].result : '', sent: sent.slice(-10), atts: (() => { const seen = new Set(), all = []; for (const s of steps) for (const a of readAtts(s)) if (!seen.has(taskAtts.attKey(a))) { seen.add(taskAtts.attKey(a)); all.push(a); } return all; })(), finished: t.status === 'done' } });
+      return Object.assign(view(t, steps, extra(t)), { prompt: CORE_REDACT.redact(t.prompt || ''),
+        steps: steps.map((s) => ({ idx: s.idx, title: CORE_REDACT.redact(s.title || ''), status: s.status, external: !!s.external, attempts: Number(s.attempts) || 0, updatedAt: Number(s.updated_at) || 0, result: clip(CORE_REDACT.redact(s.result || ''), 6000), actions: CORE_REDACT.redactDeep(readActions(s).slice(-60)), atts: readAtts(s) })),
+        logs: (await store.logs(t.id)).map((l) => Object.assign({}, l, { text: CORE_REDACT.redact(l.text || '') })), files: fileRows.map((f) => f.name), fileInfo: fileRows.map((f) => ({ name: f.name, size: Number(f.size) || 0, step: Number(f.step_idx) + 1 })),
+        deliver: { text: doneSteps.length ? CORE_REDACT.redact(doneSteps[doneSteps.length - 1].result || '') : '', sent: sent.slice(-10), atts: (() => { const seen = new Set(), all = []; for (const s of steps) for (const a of readAtts(s)) if (!seen.has(taskAtts.attKey(a))) { seen.add(taskAtts.attKey(a)); all.push(a); } return all; })(), finished: t.status === 'done' } });
     },
     /** 下载执行日志：任务全过程的纯文本（每一步的动作 / 参数 / 返回 / 结果 + 系统日志），密钥和密码打码；发给开发者就能看清哪一步出了问题 */
     async exportLog(sub, id) {
@@ -874,7 +881,7 @@ function createEngine({ store, runModel, now = Date.now, maxRunning = 3, perUser
       const when = (x) => (Number(x) ? new Date(Number(x)).toLocaleString('sv', { timeZone: 'Asia/Shanghai' }) : '-');
       const codeTask = /(编程|代码|源码|源代码|编写程序|写程序|重构|修复代码|修复 bug|修 bug|单元测试|脚本|编译|构建项目|代码审查|coding agent|code agent|\.\w{1,5}\b)/i.test(String(t.prompt || '') + ' ' + String(t.title || ''));
       const SECRET_KEY = /pass|token|secret|cookie|authorization|api_?key|验证码|密码/i;
-      const scrub = (v) => { let o; try { o = JSON.stringify(v, (k, x) => (SECRET_KEY.test(k) ? '***' : x)); } catch (_) { o = String(v); } if (o === undefined) o = ''; for (const [k, val] of Object.entries(process.env)) if (/KEY|SECRET|PASS|TOKEN/i.test(k) && val && val.length >= 8) o = o.split(val).join('***'); return o.replace(/sk-[A-Za-z0-9+\/_\-]{16,}={0,2}/g, 'sk-***'); };
+      const scrub = (v) => { let o; try { o = JSON.stringify(CORE_REDACT.redactDeep(v), (k, x) => (SECRET_KEY.test(k) || /cvv|cvc|card|expir|卡号|安全码|有效期/i.test(k) ? '***' : x)); } catch (_) { o = String(v); } if (o === undefined) o = ''; for (const [k, val] of Object.entries(process.env)) if (/KEY|SECRET|PASS|TOKEN/i.test(k) && val && val.length >= 8) o = o.split(val).join('***'); return CORE_REDACT.redact(o.replace(/sk-[A-Za-z0-9+\/_\-]{16,}={0,2}/g, 'sk-***')); };
       const txt = (v) => { const o = typeof v === 'string' ? v : scrub(v); return typeof v === 'string' ? scrub(v).replace(/^"|"$/g, '').replace(/\\n/g, '\n') : o; };
       const exportToolLabel = (a) => {
         const args = parseActionArgs(a) || {}, tool = String(a.tool || '操作');
@@ -893,13 +900,13 @@ function createEngine({ store, runModel, now = Date.now, maxRunning = 3, perUser
         return tool;
       };
       const L = [];
-      L.push('===== 任务执行日志 =====', '任务：' + t.title, '编号：' + t.id, '状态：' + t.status + (!codeTask && t.phase ? '（' + t.phase + '）' : ''), '类型：' + t.type + '　模型：' + (t.model || '自动'),
+      L.push('===== 任务执行日志 =====', '任务：' + CORE_REDACT.redact(t.title || ''), '编号：' + t.id, '状态：' + t.status + (!codeTask && t.phase ? '（' + t.phase + '）' : ''), '类型：' + t.type + '　模型：' + (t.model || '自动'),
         '创建：' + when(t.created_at) + '　更新：' + when(t.updated_at), '耗时：' + (Number(t.sec) || 0) + ' 秒　输入 ' + (Number(t.tin) || 0) + ' / 输出 ' + (Number(t.tout) || 0) + ' tokens',
         '错误 ' + (Number(t.errors) || 0) + ' 次　续跑 ' + (Number(t.resumes) || 0) + ' 次　轮数 ' + (Number(t.rounds) || 0), '导出时间：' + when(Date.now()), '', '--- 任务要求 ---', txt(String(t.prompt || '')));
       if (t.goal) L.push('', '--- 目标 ---', txt(String(t.goal)));
       if (t.memo && !codeTask) L.push('', '--- 备忘 ---', txt(String(t.memo)));
       steps.forEach((s) => {
-        L.push('', '='.repeat(40), `步骤 ${s.idx + 1}/${steps.length}：${s.title}`, `状态：${s.status}${s.external ? '（对外操作）' : ''}　尝试 ${Number(s.attempts) || 0} 次　更新 ${when(s.updated_at)}`);
+        L.push('', '='.repeat(40), `步骤 ${s.idx + 1}/${steps.length}：${CORE_REDACT.redact(s.title || '')}`, `状态：${s.status}${s.external ? '（对外操作）' : ''}　尝试 ${Number(s.attempts) || 0} 次　更新 ${when(s.updated_at)}`);
         const allActs = readActions(s), acts = codeTask ? allActs.filter((a) => a && a.kind !== 'model' && (a.tool || ['agent', 'verification', 'review', 'summary'].includes(a.kind))) : allActs;
         L.push(`--- 动作 ${acts.length} 个 ---`);
         acts.forEach((a, i) => {
@@ -947,16 +954,16 @@ function createEngine({ store, runModel, now = Date.now, maxRunning = 3, perUser
         L.push('--- 步骤结果 ---', txt(String(s.result || '（无）')));
         const at = readAtts(s); if (at.length) L.push('--- 附件 ---', at.map((x) => (x.kind || '') + ' ' + (x.name || '') + ' ' + (x.url || '')).join('\n'));
       });
-      if (!codeTask) L.push('', '='.repeat(40), `系统日志（共 ${logs.length} 条）`, ...logs.map((l) => when(l.at) + ' ' + l.text));
+      if (!codeTask) L.push('', '='.repeat(40), `系统日志（共 ${logs.length} 条）`, ...logs.map((l) => when(l.at) + ' ' + CORE_REDACT.redact(l.text || '')));
       if (files.length) L.push('', '任务产物文件：', ...files.map((f) => `${f.name}（${f.size} 字节，步骤 ${Number(f.step_idx) + 1}）`));
-      return { name: ('任务日志_' + String(t.title || t.id).replace(/[\\/:*?"<>|\r\n\t]/g, '_').slice(0, 30) + '_' + when(Date.now()).slice(0, 10) + '.txt'), body: '\ufeff' + L.join('\n') + '\n' };
+      return { name: ('任务日志_' + CORE_REDACT.redact(String(t.title || t.id)).replace(/[\\/:*?"<>|\r\n\t]/g, '_').slice(0, 30) + '_' + when(Date.now()).slice(0, 10) + '.txt'), body: '\ufeff' + L.join('\n') + '\n' };
     },
     /** 对话里用：还在做的任务（进度小条）+ 有新结果还没送进对话的任务（做完 / 失败 / 停下来等确认）。不返回执行日志 */
     async feed(sub) {
       const act = await store.chatActive(sub), pend = await store.chatPending(sub);
       const byTask = new Map();
       for (const x of await store.stepSummary(act.concat(pend).map((t) => t.id))) { if (!byTask.has(x.task_id)) byTask.set(x.task_id, []); byTask.get(x.task_id).push(x); }
-      const slim = (t) => { const v = view(t, byTask.get(t.id) || [], extra(t)); return { id: v.id, conv: v.conv, title: v.title, status: v.status, memo: v.memo, done: v.done, total: v.total, sec: v.sec, model: t.model || '', updatedAt: Number(t.updated_at) || 0, live: v.live, handoff: v.handoff }; };   // live = 这个任务正在用的浏览器窗口（顶部任务条点一下弹它的画面）
+      const slim = (t) => { const v = view(t, byTask.get(t.id) || [], extra(t)); return { id: v.id, conv: v.conv, title: v.title, status: v.status, memo: v.memo, progress: v.progress || '', currentTool: v.progress || '', done: v.done, total: v.total, sec: v.sec, model: t.model || '', updatedAt: Number(t.updated_at) || 0, live: v.live, handoff: v.handoff }; };   // live = 这个任务正在用的浏览器窗口（顶部任务条点一下弹它的画面）
       const notices = [];
       for (const t of pend) {
         const d = await this.detail(sub, t.id);
@@ -1015,13 +1022,15 @@ function createEngine({ store, runModel, now = Date.now, maxRunning = 3, perUser
       const text = String(input.prompt || '').trim(), note = String(input.note || '').trim();
       if (!text && !note) throw fail(400, '没有要修改的内容');
       const MARK = '\n\n【用户中途修正（以这条为准；和上面冲突的地方照这条做）】';
-      const prompt = text || (String(t.prompt || '').split(MARK)[0] + MARK + note);
+      const basePrompt = volatilePrompts.get(t.id) || String(t.prompt || '');
+      const prompt = text || (basePrompt.split(MARK)[0] + MARK + note);
+      if (CORE_REDACT.redact(prompt) !== prompt) volatilePrompts.set(t.id, prompt); else volatilePrompts.delete(t.id);
       if (prompt.length > 8000) throw fail(400, '任务内容太长了');
       if (session) await store.setSession(sub, session, host, t.id);
       const wasPaused = t.status === 'paused';
       const restart = input.restart === true;  // 只有用户明确要求从头开始 / 全部重做时才重置计划
       const patch = { prompt, rounds: 0, errors: 0, quick_resumes: 0, phase: '', memo: wasPaused ? '已按你的补充更新，保持暂停' : '已按你的补充更新，接着当前进度继续' };
-      if (input.title) patch.title = clip(String(input.title).replace(/\s+/g, ' '), 20);
+      if (input.title) patch.title = clip(CORE_REDACT.redact(String(input.title)).replace(/\s+/g, ' '), 20);
       // 先停住旧执行；工具动作可能已生效，必须等它退出后再重置当前步骤状态。
       await store.update(t.id, { status: 'paused' }, ['queued', 'running', 'waiting', 'confirm']);
       const r = runners.get(t.id);
@@ -1071,7 +1080,7 @@ function view(t, steps, ex) {
   // 验收状态（审计 QA-03）：任务引擎的「完成」只来自模型输出的完成标记 / 模型自查，没有服务器实测，所以完成的任务一律是 unverified，不显示成「已验证」。
   // 失败但已经做完一部分步骤的是 partial。状态列仍用原来的 done / failed（前端状态机不变），这里只是多给一个字段。
   const verification = t.status === 'done' ? 'unverified' : (t.status === 'failed' ? (done > 0 ? 'partial' : 'failed') : '');
-  return { id: t.id, conv: t.conv || '', verification, title: t.title, type: t.type, goal: t.goal || '', schedule: t.schedule, status: t.status, verifying: t.phase === 'verify', memo: t.memo || '',
+  return { id: t.id, conv: t.conv || '', verification, title: CORE_REDACT.redact(t.title || ''), type: t.type, goal: CORE_REDACT.redact(t.goal || ''), schedule: t.schedule, status: t.status, verifying: t.phase === 'verify', memo: CORE_REDACT.redact(t.memo || ''),
     done, total: steps.length, sec: Number(t.sec) + (ex.secExtra || 0), ticking: !!ex.ticking, progress: ex.progress || '', live: ex.live || null, handoff: !!ex.handoff, tin: Number(t.tin), tout: Number(t.tout) + (ex.liveTok || 0), resumes: t.resumes, nextRunAt: Number(t.next_run_at), updatedAt: Number(t.updated_at), createdAt: Number(t.created_at) || 0 };
 }
 

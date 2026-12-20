@@ -1040,7 +1040,7 @@
           // 详细进度（网页生成：已写字数 / 思考字数）优先；工具心跳 4 秒内不覆盖它，否则详细信息一闪就没
           if (d.detail) wrap._detailAt = Date.now();
           const hideToolBeat = d.tool && !d.detail && wrap._detailAt && Date.now() - wrap._detailAt < 4000;
-          if (!hideToolBeat) now.textContent = d.tool ? ('正在执行 ' + (TOOL_LABEL[d.tool] || d.tool) + ' · 已用 ' + (d.sec || 0) + ' 秒') : (d.text || '');
+          if (!hideToolBeat) now.textContent = d.tool ? ((d.text || ('正在执行 ' + (TOOL_LABEL[d.tool] || d.tool))) + ' · 已用 ' + (d.sec || 0) + ' 秒') : (d.text || '');   // 心跳带人话 text
         } else if (type === 'live') {
           const slot = Number(d.slot) || 1, ex = liveBySlot.get(slot);
           wrap._liveSeen = wrap._liveSeen || new Set();

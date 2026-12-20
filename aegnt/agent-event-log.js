@@ -4,7 +4,8 @@
 // This is an observer layer only: it never changes tool execution or workspace state.
 const crypto = require('crypto');
 
-const SECRET_KEY = /(?:api[_-]?key|access[_-]?token|refresh[_-]?token|password|passwd|secret|authorization|cookie|private[_-]?key)/i;
+const SECRET_KEY = /(?:api[_-]?key|access[_-]?token|refresh[_-]?token|password|passwd|secret|authorization|cookie|private[_-]?key|cvv2?|cvc2?|security[_-]?code|card[_-]?(?:number|no|num)|cc[_-]?number|expir|卡号|安全码|有效期)/i;
+const CORE_REDACT = require('../core/redact');
 const SECRET_PATH = /(?:^|\/)(?:\.env(?:\.[^/]*)?|id_rsa|id_ed25519|.*\.pem|.*\.p12|.*\.pfx|.*\.key|credentials?(?:\.[^/]*)?)$/i;
 
 function callId() { return 'code_tool_' + crypto.randomBytes(8).toString('hex'); }
@@ -16,7 +17,7 @@ function redactText(value) {
   text = text.replace(/\b(sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,}|xox[baprs]-[A-Za-z0-9-]{12,})\b/g, '[TOKEN REDACTED]');
   text = text.replace(/\b(AKIA[0-9A-Z]{16})\b/g, '[AWS KEY REDACTED]');
   text = text.replace(/((?:api[_-]?key|access[_-]?token|refresh[_-]?token|password|passwd|secret|authorization|cookie)\s*[:=]\s*["']?)[^\s"',;}]+/gi, '$1[REDACTED]');
-  return text;
+  return CORE_REDACT.redact(text);   // 卡号/安全码/有效期邻近脱敏
 }
 
 function safeArgs(value, depth) {

@@ -19,14 +19,9 @@ function create({ maxSlot, now = Date.now, waitMs = 4 * 60 * 1000, pollMs = 250 
     if (!taskId) return 2;
     const m = table(owner); sweep(m);
     for (const [slot, v] of m) if (v.taskId === taskId) { v.at = now(); return slot; }
-    let slot = findFree(m);
-    if (slot < 0) {
-      // 没空位就淘汰最旧的持有者让出位置（2026-12-18 用户要求：有新的就自动删最旧的，不要排队超时）
-      let oldest = -1, oldestAt = Infinity;
-      for (const [s2, v] of m) if (v.at < oldestAt) { oldestAt = v.at; oldest = s2; }
-      if (oldest < 0) return -1;
-      m.delete(oldest); slot = oldest;
-    }
+    if ((queues.get(owner) || []).some((w) => !w.done)) return -1;   // 有人在 FIFO 排队：同步申请不许插队抢空位
+    const slot = findFree(m);
+    if (slot < 0) return -1;   // 满员绝不抢别人的租约（抢了会把正在结账的窗口带走）；等的人走 leaseAsync 排队
     m.set(slot, { taskId, at: now() });
     return slot;
   }
@@ -67,8 +62,13 @@ function create({ maxSlot, now = Date.now, waitMs = 4 * 60 * 1000, pollMs = 250 
     let stopped = false;
     try { stopped = !!(options.shouldStop && options.shouldStop()); } catch (_) { stopped = true; }
     if (stopped) return Promise.resolve(-1);
-    const existing = lease(owner, taskId);
-    if (existing > 0) return Promise.resolve(existing);
+    const held = slotOf(owner, taskId);
+    if (held > 0) { const m = table(owner); const v = m.get(held); if (v) v.at = now(); return Promise.resolve(held); }
+    // 队列为空才尝试直接拿；队列里有人就老实排后面（真 FIFO，不插队）
+    if (!(queues.get(owner) || []).some((w) => !w.done)) {
+      const existing = lease(owner, taskId);
+      if (existing > 0) return Promise.resolve(existing);
+    }
 
     const q = queues.get(owner) || [];
     const duplicate = q.find((w) => w.taskId === taskId && !w.done);
@@ -111,7 +111,23 @@ function create({ maxSlot, now = Date.now, waitMs = 4 * 60 * 1000, pollMs = 250 
     return slot;
   }
 
-  return { lease, leaseAsync, slotOf, release, waiting: (owner) => (queues.get(String(owner || '')) || []).length };
+  /** 把一个已存在的窗口（包括聊天窗口 1）租给任务：同站复用时用。
+   *  该窗口已被别的任务租着返回 -1（不抢）；任务原来租着别的窗口则迁移过来并释放旧的。 */
+  function adopt(owner, taskId, slot) {
+    owner = String(owner || ''); taskId = String(taskId || '');
+    slot = Math.floor(Number(slot));
+    if (!taskId || !(slot >= 1 && slot <= maxSlot)) return -1;
+    const m = table(owner); sweep(m);
+    const cur = m.get(slot);
+    if (cur && cur.taskId !== taskId) return -1;
+    let moved = false;
+    for (const [s2, v] of [...m]) if (v.taskId === taskId && s2 !== slot) { m.delete(s2); moved = true; }
+    m.set(slot, { taskId, at: now() });
+    if (moved) pump(owner);
+    return slot;
+  }
+
+  return { lease, leaseAsync, adopt, slotOf, release, waiting: (owner) => (queues.get(String(owner || '')) || []).length };
 }
 
 module.exports = { create, TTL_MS };
