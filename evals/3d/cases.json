@@ -1,0 +1,1128 @@
+{
+  "version": 1,
+  "routing": [
+    {
+      "prompt": "做一个3D射击游戏网页",
+      "is3d": true,
+      "force": false,
+      "why": "游戏保留网页工具"
+    },
+    {
+      "prompt": "做一个 three.js 的 3D 场景动画页面",
+      "is3d": true,
+      "force": false,
+      "why": "场景/动画/页面保留网页工具"
+    },
+    {
+      "prompt": "做一个太阳系的3D交互展示页",
+      "is3d": true,
+      "force": false,
+      "why": "交互/页面"
+    },
+    {
+      "prompt": "优化three.js渲染性能",
+      "is3d": true,
+      "force": false,
+      "why": "维护类动作"
+    },
+    {
+      "prompt": "修复这个3D页面的报错",
+      "is3d": true,
+      "force": false,
+      "why": "维护类动作"
+    },
+    {
+      "prompt": "把 three.js 升级到新版本",
+      "is3d": true,
+      "force": false,
+      "why": "维护类动作"
+    },
+    {
+      "prompt": "优化 React 渲染效果",
+      "is3d": false,
+      "force": false,
+      "why": "旧版误判：渲染"
+    },
+    {
+      "prompt": "渲染一张图",
+      "is3d": false,
+      "force": false,
+      "why": "渲染"
+    },
+    {
+      "prompt": "把视频渲染成 mp4",
+      "is3d": false,
+      "force": false,
+      "why": "渲染"
+    },
+    {
+      "prompt": "给我画个车",
+      "is3d": false,
+      "force": false,
+      "why": "单字关键词：车"
+    },
+    {
+      "prompt": "这个水果店的页面怎么写",
+      "is3d": false,
+      "force": false,
+      "why": "单字关键词：果"
+    },
+    {
+      "prompt": "石头剪刀布小游戏",
+      "is3d": false,
+      "force": false,
+      "why": "单字关键词：石"
+    },
+    {
+      "prompt": "帮我做金融数据建模",
+      "is3d": false,
+      "force": false,
+      "why": "建模但不是 3D"
+    },
+    {
+      "prompt": "量化建模回测",
+      "is3d": false,
+      "force": false,
+      "why": "建模但不是 3D"
+    },
+    {
+      "prompt": "数据库建模：用户和订单",
+      "is3d": false,
+      "force": false,
+      "why": "建模但不是 3D"
+    },
+    {
+      "prompt": "Three Kingdoms 游戏攻略",
+      "is3d": false,
+      "force": false,
+      "why": "three 不是 three.js"
+    },
+    {
+      "prompt": "我的API模型清单怎么分组",
+      "is3d": false,
+      "force": false,
+      "why": "「模型」是 AI 模型"
+    },
+    {
+      "prompt": "写一个量化回测脚本",
+      "is3d": false,
+      "force": false,
+      "why": "无关"
+    },
+    {
+      "prompt": "今天天气怎么样",
+      "is3d": false,
+      "force": false,
+      "why": "闲聊"
+    }
+  ],
+  "cases": [
+    {
+      "id": "potato",
+      "group": "organic",
+      "prompt": "使用three.js做一个3d土豆模型",
+      "spec": {
+        "title": "生土豆",
+        "body": {
+          "axes": [
+            1.3,
+            1,
+            1.05
+          ],
+          "noise": {
+            "low": 0.08,
+            "mid": 0.02
+          },
+          "pits": {
+            "count": 12,
+            "radius": 0.04,
+            "depth": 0.012
+          },
+          "color": {
+            "base": "#c9a66b",
+            "spot": "#6b4b2c",
+            "pit": "#4a3520"
+          },
+          "roughness": 0.85
+        },
+        "soil": {
+          "coverage": 0.3,
+          "color": "#4a3520"
+        }
+      },
+      "expect": "pass",
+      "why": ""
+    },
+    {
+      "id": "apple",
+      "group": "organic",
+      "prompt": "做一个3D苹果",
+      "spec": {
+        "title": "苹果",
+        "body": {
+          "axes": [
+            1,
+            0.92,
+            1
+          ],
+          "noise": {
+            "low": 0.05,
+            "mid": 0.01
+          },
+          "color": {
+            "base": "#b3262b",
+            "spot": "#7a1418"
+          },
+          "roughness": 0.5
+        }
+      },
+      "expect": "pass",
+      "why": ""
+    },
+    {
+      "id": "stone",
+      "group": "organic",
+      "prompt": "做一个3D鹅卵石",
+      "spec": {
+        "title": "鹅卵石",
+        "body": {
+          "axes": [
+            1.5,
+            0.9,
+            1
+          ],
+          "noise": {
+            "low": 0.12,
+            "mid": 0.03
+          },
+          "color": {
+            "base": "#8d8a84",
+            "spot": "#5e5b55"
+          },
+          "roughness": 0.9
+        }
+      },
+      "expect": "pass",
+      "why": ""
+    },
+    {
+      "id": "banana",
+      "group": "organic",
+      "prompt": "做一个香蕉的3D模型",
+      "spec": {
+        "title": "香蕉",
+        "realSizeCm": [
+          20,
+          4,
+          4
+        ],
+        "parts": [
+          {
+            "kind": "tube",
+            "path": [
+              [
+                -2.4,
+                0,
+                0
+              ],
+              [
+                -1.6,
+                0.55,
+                0
+              ],
+              [
+                0,
+                0.8,
+                0
+              ],
+              [
+                1.6,
+                0.55,
+                0
+              ],
+              [
+                2.4,
+                0,
+                0
+              ]
+            ],
+            "radius": [
+              0.1,
+              0.42,
+              0.5,
+              0.42,
+              0.1
+            ],
+            "color": "#f2d43c",
+            "roughness": 0.6
+          },
+          {
+            "kind": "cylinder",
+            "radius": 0.07,
+            "height": 0.4,
+            "position": [
+              -2.6,
+              0,
+              0
+            ],
+            "rotation": [
+              0,
+              0,
+              1.5708
+            ],
+            "color": "#6b5a1e",
+            "roughness": 0.9
+          },
+          {
+            "kind": "cone",
+            "radius": 0.06,
+            "height": 0.2,
+            "position": [
+              2.5,
+              0,
+              0
+            ],
+            "rotation": [
+              0,
+              0,
+              -1.5708
+            ],
+            "color": "#4a3d12",
+            "roughness": 0.9
+          }
+        ]
+      },
+      "expect": "pass",
+      "why": "曲线管 tube 沿弧线建模（用椭球会被拒绝）；果柄、果尖用小圆柱、圆锥；真实尺寸 20×4×4 cm"
+    },
+    {
+      "id": "baguette",
+      "group": "organic",
+      "prompt": "做一个3D法棍面包",
+      "spec": {
+        "title": "法棍",
+        "realSizeCm": [
+          30,
+          6,
+          6
+        ],
+        "parts": [
+          {
+            "kind": "tube",
+            "path": [
+              [
+                -2.5,
+                0,
+                0
+              ],
+              [
+                -1,
+                0.05,
+                0
+              ],
+              [
+                1,
+                0.05,
+                0
+              ],
+              [
+                2.5,
+                0,
+                0
+              ]
+            ],
+            "radius": [
+              0.25,
+              0.5,
+              0.5,
+              0.25
+            ],
+            "color": "#c98b4b",
+            "roughness": 0.85,
+            "scores": {
+              "count": 4,
+              "width": 0.22,
+              "color": "#7a4a22"
+            }
+          }
+        ]
+      },
+      "expect": "pass",
+      "why": "曲线管 + 4 道表面切口（scores），两端收窄；真实尺寸 30×6×6 cm"
+    },
+    {
+      "id": "camera",
+      "group": "hard",
+      "prompt": "3D 相机，拆解展示",
+      "spec": {
+        "title": "相机",
+        "parts": [
+          {
+            "kind": "roundedBox",
+            "size": [
+              1.6,
+              1,
+              0.8
+            ],
+            "radius": 0.08,
+            "position": [
+              0,
+              0.5,
+              0
+            ],
+            "color": "#2b2d31",
+            "metalness": 0.2,
+            "roughness": 0.45
+          },
+          {
+            "kind": "cylinder",
+            "radius": 0.38,
+            "height": 0.5,
+            "position": [
+              0,
+              0.52,
+              0.6
+            ],
+            "color": "#16181b",
+            "rotation": [
+              1.5708,
+              0,
+              0
+            ],
+            "metalness": 0.8,
+            "roughness": 0.25
+          },
+          {
+            "kind": "roundedBox",
+            "size": [
+              0.3,
+              0.12,
+              0.2
+            ],
+            "radius": 0.02,
+            "position": [
+              0.5,
+              1.05,
+              0
+            ],
+            "color": "#3a3d42"
+          }
+        ]
+      },
+      "expect": "pass",
+      "why": ""
+    },
+    {
+      "id": "mug",
+      "group": "hard",
+      "prompt": "做一个3D马克杯",
+      "spec": {
+        "title": "马克杯",
+        "parts": [
+          {
+            "kind": "cylinder",
+            "radius": 0.5,
+            "height": 1,
+            "position": [
+              0,
+              0.5,
+              0
+            ],
+            "color": "#e9e6df",
+            "roughness": 0.35
+          },
+          {
+            "kind": "roundedBox",
+            "size": [
+              0.12,
+              0.5,
+              0.3
+            ],
+            "radius": 0.04,
+            "position": [
+              0.62,
+              0.5,
+              0
+            ],
+            "color": "#e9e6df",
+            "roughness": 0.35
+          }
+        ]
+      },
+      "expect": "pass",
+      "why": ""
+    },
+    {
+      "id": "table",
+      "group": "hard",
+      "prompt": "做一个3D餐桌",
+      "spec": {
+        "title": "餐桌",
+        "parts": [
+          {
+            "kind": "roundedBox",
+            "size": [
+              2.4,
+              0.12,
+              1.4
+            ],
+            "radius": 0.02,
+            "position": [
+              0,
+              1.0,
+              0
+            ],
+            "color": "#8a5a33",
+            "roughness": 0.6
+          },
+          {
+            "kind": "roundedBox",
+            "size": [
+              0.12,
+              1,
+              0.12
+            ],
+            "radius": 0.01,
+            "position": [
+              -1.1,
+              0.5,
+              -0.6
+            ],
+            "color": "#6e4526",
+            "roughness": 0.6
+          },
+          {
+            "kind": "roundedBox",
+            "size": [
+              0.12,
+              1,
+              0.12
+            ],
+            "radius": 0.01,
+            "position": [
+              -1.1,
+              0.5,
+              0.6
+            ],
+            "color": "#6e4526",
+            "roughness": 0.6
+          },
+          {
+            "kind": "roundedBox",
+            "size": [
+              0.12,
+              1,
+              0.12
+            ],
+            "radius": 0.01,
+            "position": [
+              1.1,
+              0.5,
+              -0.6
+            ],
+            "color": "#6e4526",
+            "roughness": 0.6
+          },
+          {
+            "kind": "roundedBox",
+            "size": [
+              0.12,
+              1,
+              0.12
+            ],
+            "radius": 0.01,
+            "position": [
+              1.1,
+              0.5,
+              0.6
+            ],
+            "color": "#6e4526",
+            "roughness": 0.6
+          }
+        ]
+      },
+      "expect": "pass",
+      "why": ""
+    },
+    {
+      "id": "car",
+      "group": "hard",
+      "prompt": "做一个3D小汽车模型",
+      "spec": {
+        "title": "小汽车",
+        "parts": [
+          {
+            "kind": "roundedBox",
+            "size": [
+              2.6,
+              0.5,
+              1.2
+            ],
+            "radius": 0.15,
+            "position": [
+              0,
+              0.45,
+              0
+            ],
+            "color": "#c0392b",
+            "metalness": 0.5,
+            "roughness": 0.3
+          },
+          {
+            "kind": "roundedBox",
+            "size": [
+              1.3,
+              0.45,
+              1.05
+            ],
+            "radius": 0.15,
+            "position": [
+              -0.1,
+              0.9,
+              0
+            ],
+            "color": "#a8321f",
+            "metalness": 0.5,
+            "roughness": 0.3
+          },
+          {
+            "kind": "cylinder",
+            "radius": 0.3,
+            "height": 0.25,
+            "position": [
+              -0.9,
+              0.3,
+              -0.62
+            ],
+            "color": "#1c1c1c",
+            "rotation": [
+              1.5708,
+              0,
+              0
+            ],
+            "roughness": 0.9
+          },
+          {
+            "kind": "cylinder",
+            "radius": 0.3,
+            "height": 0.25,
+            "position": [
+              -0.9,
+              0.3,
+              0.62
+            ],
+            "color": "#1c1c1c",
+            "rotation": [
+              1.5708,
+              0,
+              0
+            ],
+            "roughness": 0.9
+          },
+          {
+            "kind": "cylinder",
+            "radius": 0.3,
+            "height": 0.25,
+            "position": [
+              0.9,
+              0.3,
+              -0.62
+            ],
+            "color": "#1c1c1c",
+            "rotation": [
+              1.5708,
+              0,
+              0
+            ],
+            "roughness": 0.9
+          },
+          {
+            "kind": "cylinder",
+            "radius": 0.3,
+            "height": 0.25,
+            "position": [
+              0.9,
+              0.3,
+              0.62
+            ],
+            "color": "#1c1c1c",
+            "rotation": [
+              1.5708,
+              0,
+              0
+            ],
+            "roughness": 0.9
+          }
+        ]
+      },
+      "expect": "pass",
+      "why": ""
+    },
+    {
+      "id": "lamp",
+      "group": "hard",
+      "prompt": "做一个3D台灯",
+      "spec": {
+        "title": "台灯",
+        "parts": [
+          {
+            "kind": "cylinder",
+            "radius": 0.5,
+            "height": 0.1,
+            "position": [
+              0,
+              0.05,
+              0
+            ],
+            "color": "#222222",
+            "metalness": 0.8
+          },
+          {
+            "kind": "cylinder",
+            "radius": 0.05,
+            "height": 1.6,
+            "position": [
+              0,
+              0.9,
+              0
+            ],
+            "color": "#444444",
+            "metalness": 0.8
+          },
+          {
+            "kind": "torus",
+            "radius": 0.4,
+            "tube": 0.05,
+            "position": [
+              0,
+              1.8,
+              0
+            ],
+            "color": "#dddddd"
+          }
+        ]
+      },
+      "expect": "pass",
+      "why": "新增 torus（灯罩环）"
+    },
+    {
+      "id": "bottle",
+      "group": "hard",
+      "prompt": "做一个3D玻璃瓶",
+      "spec": {
+        "title": "玻璃瓶",
+        "parts": [
+          {
+            "kind": "lathe",
+            "profile": [
+              [
+                0.4,
+                0
+              ],
+              [
+                0.4,
+                1
+              ],
+              [
+                0.15,
+                1.4
+              ],
+              [
+                0.15,
+                1.8
+              ]
+            ],
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "color": "#99aadd"
+          }
+        ]
+      },
+      "expect": "pass",
+      "why": "新增 lathe（旋转体，profile 给出瓶身轮廓）"
+    },
+    {
+      "id": "forest_scene",
+      "group": "scene",
+      "prompt": "做一个3D森林场景，可以旋转缩放",
+      "spec": null,
+      "expect": "route-only",
+      "why": "场景类请求走网页工具（手写页面），这里只验证路由不会被规格路径吃掉"
+    },
+    {
+      "id": "village",
+      "group": "scene",
+      "prompt": "做一个3D小村庄模型",
+      "spec": {
+        "title": "村庄",
+        "parts": [
+          {
+            "kind": "roundedBox",
+            "size": [
+              0.6,
+              0.5,
+              0.6
+            ],
+            "radius": 0.02,
+            "position": [
+              -3.0,
+              0.25,
+              0
+            ],
+            "color": "#d9c9a3"
+          },
+          {
+            "kind": "roundedBox",
+            "size": [
+              0.6,
+              0.5,
+              0.6
+            ],
+            "radius": 0.02,
+            "position": [
+              -2.0,
+              0.25,
+              0
+            ],
+            "color": "#d9c9a3"
+          },
+          {
+            "kind": "roundedBox",
+            "size": [
+              0.6,
+              0.5,
+              0.6
+            ],
+            "radius": 0.02,
+            "position": [
+              -1.0,
+              0.25,
+              0
+            ],
+            "color": "#d9c9a3"
+          },
+          {
+            "kind": "roundedBox",
+            "size": [
+              0.6,
+              0.5,
+              0.6
+            ],
+            "radius": 0.02,
+            "position": [
+              0.0,
+              0.25,
+              0
+            ],
+            "color": "#d9c9a3"
+          },
+          {
+            "kind": "roundedBox",
+            "size": [
+              0.6,
+              0.5,
+              0.6
+            ],
+            "radius": 0.02,
+            "position": [
+              1.0,
+              0.25,
+              0
+            ],
+            "color": "#d9c9a3"
+          },
+          {
+            "kind": "roundedBox",
+            "size": [
+              0.6,
+              0.5,
+              0.6
+            ],
+            "radius": 0.02,
+            "position": [
+              2.0,
+              0.25,
+              0
+            ],
+            "color": "#d9c9a3"
+          },
+          {
+            "kind": "cone",
+            "radius": 0.5,
+            "height": 0.4,
+            "position": [
+              -3.0,
+              0.7,
+              0
+            ],
+            "color": "#a33"
+          },
+          {
+            "kind": "cone",
+            "radius": 0.5,
+            "height": 0.4,
+            "position": [
+              -2.0,
+              0.7,
+              0
+            ],
+            "color": "#a33"
+          },
+          {
+            "kind": "cone",
+            "radius": 0.5,
+            "height": 0.4,
+            "position": [
+              -1.0,
+              0.7,
+              0
+            ],
+            "color": "#a33"
+          },
+          {
+            "kind": "cone",
+            "radius": 0.5,
+            "height": 0.4,
+            "position": [
+              0.0,
+              0.7,
+              0
+            ],
+            "color": "#a33"
+          },
+          {
+            "kind": "cone",
+            "radius": 0.5,
+            "height": 0.4,
+            "position": [
+              1.0,
+              0.7,
+              0
+            ],
+            "color": "#a33"
+          },
+          {
+            "kind": "cone",
+            "radius": 0.5,
+            "height": 0.4,
+            "position": [
+              2.0,
+              0.7,
+              0
+            ],
+            "color": "#a33"
+          }
+        ]
+      },
+      "expect": "pass",
+      "why": "新增 cone（屋顶）"
+    },
+    {
+      "id": "chessboard",
+      "group": "scene",
+      "prompt": "做一个3D国际象棋棋盘模型",
+      "spec": {
+        "title": "棋盘",
+        "parts": [
+          {
+            "kind": "roundedBox",
+            "size": [
+              0.5,
+              0.05,
+              0.5
+            ],
+            "radius": 0.005,
+            "position": [
+              -1.75,
+              0.025,
+              -1.75
+            ],
+            "color": "#eee",
+            "array": {
+              "count": 8,
+              "step": [
+                0.5,
+                0,
+                0
+              ],
+              "alt": "#333"
+            }
+          },
+          {
+            "kind": "roundedBox",
+            "size": [
+              0.5,
+              0.05,
+              0.5
+            ],
+            "radius": 0.005,
+            "position": [
+              -1.75,
+              0.025,
+              -1.25
+            ],
+            "color": "#333",
+            "array": {
+              "count": 8,
+              "step": [
+                0.5,
+                0,
+                0
+              ],
+              "alt": "#eee"
+            }
+          },
+          {
+            "kind": "roundedBox",
+            "size": [
+              0.5,
+              0.05,
+              0.5
+            ],
+            "radius": 0.005,
+            "position": [
+              -1.75,
+              0.025,
+              -0.75
+            ],
+            "color": "#eee",
+            "array": {
+              "count": 8,
+              "step": [
+                0.5,
+                0,
+                0
+              ],
+              "alt": "#333"
+            }
+          },
+          {
+            "kind": "roundedBox",
+            "size": [
+              0.5,
+              0.05,
+              0.5
+            ],
+            "radius": 0.005,
+            "position": [
+              -1.75,
+              0.025,
+              -0.25
+            ],
+            "color": "#333",
+            "array": {
+              "count": 8,
+              "step": [
+                0.5,
+                0,
+                0
+              ],
+              "alt": "#eee"
+            }
+          },
+          {
+            "kind": "roundedBox",
+            "size": [
+              0.5,
+              0.05,
+              0.5
+            ],
+            "radius": 0.005,
+            "position": [
+              -1.75,
+              0.025,
+              0.25
+            ],
+            "color": "#eee",
+            "array": {
+              "count": 8,
+              "step": [
+                0.5,
+                0,
+                0
+              ],
+              "alt": "#333"
+            }
+          },
+          {
+            "kind": "roundedBox",
+            "size": [
+              0.5,
+              0.05,
+              0.5
+            ],
+            "radius": 0.005,
+            "position": [
+              -1.75,
+              0.025,
+              0.75
+            ],
+            "color": "#333",
+            "array": {
+              "count": 8,
+              "step": [
+                0.5,
+                0,
+                0
+              ],
+              "alt": "#eee"
+            }
+          },
+          {
+            "kind": "roundedBox",
+            "size": [
+              0.5,
+              0.05,
+              0.5
+            ],
+            "radius": 0.005,
+            "position": [
+              -1.75,
+              0.025,
+              1.25
+            ],
+            "color": "#eee",
+            "array": {
+              "count": 8,
+              "step": [
+                0.5,
+                0,
+                0
+              ],
+              "alt": "#333"
+            }
+          },
+          {
+            "kind": "roundedBox",
+            "size": [
+              0.5,
+              0.05,
+              0.5
+            ],
+            "radius": 0.005,
+            "position": [
+              -1.75,
+              0.025,
+              1.75
+            ],
+            "color": "#333",
+            "array": {
+              "count": 8,
+              "step": [
+                0.5,
+                0,
+                0
+              ],
+              "alt": "#eee"
+            }
+          }
+        ]
+      },
+      "expect": "pass",
+      "why": "阵列：8 行 × 8 格展开为 64 个网格（旧写法是 64 个零件，超过零件上限 40）"
+    }
+  ]
+}

@@ -1,0 +1,35 @@
+{
+  "name": "baili-server",
+  "version": "3.13.0",
+  "description": "Baili chat / agent server (CommonJS, Node 22)",
+  "main": "server.js",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "node server.js",
+    "start": "node server.js",
+    "test": "node --test tests/*.test.js",
+    "vendor:three": "node scripts/vendor-three.js",
+    "eval:3d": "node scripts/eval-3d.js",
+    "check": "node scripts/check-await.js && node scripts/check-empty-catch.js && node scripts/verify.js",
+    "build:three": "node scripts/build-three-r187.js",
+    "pack:check": "node scripts/pack-check.js",
+    "pack:check:private": "node scripts/pack-check.js --private-backup"
+  },
+  "dependencies": {
+    "@xenova/transformers": "2.17.2",
+    "axios": "1.22.0",
+    "mysql2": "3.27.0",
+    "puppeteer-core": "23.11.1",
+    "sharp": "0.35.6",
+    "ws": "8.23.4"
+  },
+  "license": "AGPL-3.0-only",
+  "overrides": {
+    "sharp": "0.35.6",
+    "zod": "^4.6.6",
+    "basic-ftp": "^6.2.4",
+    "protobufjs": "^7.6.6"
+  }
+}
