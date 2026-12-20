@@ -82,6 +82,72 @@ async function checkUrl(raw) {
   return u.toString();
 }
 
+
+// ---------- URL 类型校验：download_video 只收明确的视频页/媒体直链 ----------
+// 根因（多次复发）：执行员把普通网页（grok.com、speedtest.net、小红书登录页）喂给 yt-dlp，
+// 白烧一轮还报 403/Unsupported。结构化解决：工具入口按 URL 形态分类，普通网页直接拒绝并
+// 返回结构化错误引导改用浏览器打开，不靠提示词自觉。
+const MEDIA_EXT = /\.(mp4|webm|mkv|mov|m4v|avi|flv|ts|m3u8|mpd|mp3|m4a|wav|flac|ogg|opus|aac)$/i;
+const LOGIN_PATH = /(^|\/)(login|log-in|signin|sign-in|signup|sign-up|passport|oauth|auth|sso|register)(\/|$)/i;
+// 已知视频站：域名 -> 视频页路径特征（首页/频道页不算视频页）
+const VIDEO_SITES = [
+  [/(^|\.)youtube\.com$/i, /^\/(watch|shorts\/|live\/|embed\/|v\/)/],
+  [/^youtu\.be$/i, /^\/.+/],
+  [/(^|\.)bilibili\.com$/i, /^\/(video\/|bangumi\/play\/|festival\/)/],
+  [/^b23\.tv$/i, /^\/.+/],
+  [/^v\.douyin\.com$/i, /^\/.+/],
+  [/(^|\.)(douyin|iesdouyin)\.com$/i, /^\/(video\/|note\/)/],
+  [/(^|\.)tiktok\.com$/i, /\/video\//],
+  [/(^|\.)(x|twitter)\.com$/i, /^\/[^/]+\/status\/\d+/],
+  [/(^|\.)instagram\.com$/i, /^\/(reel|reels|p|tv)\//],
+  [/(^|\.)facebook\.com$/i, /^\/(watch|reel|videos?\/|[^/]+\/videos\/)/],
+  [/^fb\.watch$/i, /^\/.+/],
+  [/(^|\.)twitch\.tv$/i, /^\/(videos\/|[^/]+\/clip\/)/],
+  [/^clips\.twitch\.tv$/i, /^\/.+/],
+  [/(^|\.)vimeo\.com$/i, /^\/\d+/],
+  [/(^|\.)xiaohongshu\.com$/i, /^\/(explore\/[0-9a-f]{16,}|discovery\/item\/)/i],
+  [/^xhslink\.com$/i, /^\/.+/],
+  [/(^|\.)kuaishou\.com$/i, /^\/(short-video\/|fw\/photo\/)/],
+  [/(^|\.)weibo\.com$/i, /^\/(tv\/show|[^/]+\/[A-Za-z0-9]{6,})/],
+  [/(^|\.)acfun\.cn$/i, /^\/v\//],
+  [/(^|\.)nicovideo\.jp$/i, /^\/watch\//],
+  [/(^|\.)dailymotion\.com$/i, /^\/video\//],
+  [/^dai\.ly$/i, /^\/.+/],
+  [/(^|\.)reddit\.com$/i, /\/comments\//],
+  [/(^|\.)pornhub\.com$/i, /^\/view_video/],
+];
+// 通用视频页形态（未知站点也认）：路径里有明确的视频段
+const GENERIC_VIDEO_PATH = /\/(video|videos|watch|shorts|reel|reels|clip|clips|play|episode|movie|film)\/[^/]+/i;
+
+function classifyVideoUrl(raw) {
+  let u;
+  try { u = new URL(cleanUrlInput(raw)); } catch (_) { return { ok: false, kind: 'invalid', reason: '链接格式不对' }; }
+  const host = u.hostname.toLowerCase();
+  const pathName = u.pathname || '/';
+  if (MEDIA_EXT.test(pathName)) return { ok: true, kind: 'media', host };
+  if (LOGIN_PATH.test(pathName)) return { ok: false, kind: 'login_page', host, reason: '这是登录页，不是视频页' };
+  if (pathName === '/' || pathName === '') return { ok: false, kind: 'homepage', host, reason: '这是站点首页，不是视频页' };
+  for (const [hostRe, pathRe] of VIDEO_SITES) {
+    if (hostRe.test(host)) {
+      return pathRe.test(pathName)
+        ? { ok: true, kind: 'video_page', host }
+        : { ok: false, kind: 'not_video_page', host, reason: '这是该站点的普通页面，不是具体视频页' };
+    }
+  }
+  if (GENERIC_VIDEO_PATH.test(pathName)) return { ok: true, kind: 'video_page', host };
+  return { ok: false, kind: 'web_page', host, reason: '这是普通网页，不是明确的视频页或媒体直链' };
+}
+
+function assertVideoUrl(url) {
+  const c = classifyVideoUrl(url);
+  if (c.ok) return c;
+  const e = new Error('download_video 已拒绝：' + c.reason + '（' + c.host + '）。这不是下载任务——要用浏览器打开这个页面（browser 工具导航到该 URL），不要再喂给 download_video。只有明确的视频页链接（YouTube/B站/抖音/X 等的具体视频）或媒体直链（.mp4/.m3u8 等）才能用本工具。');
+  e.code = 'not_video_url';
+  e.kind = c.kind;
+  e.hint = 'use_browser';
+  throw e;
+}
+
 // ---------- 清理过期文件 ----------
 function cleanup() {
   try {
@@ -364,6 +430,7 @@ async function start(args, owner, live) {
   if (!st.installed) throw new Error('服务器还没安装 yt-dlp，不能下载视频。安装命令：' + INSTALL_HINT);
   if (!st.ffmpeg) throw new Error('服务器没有 ffmpeg，无法合并最高画质的音视频。安装：apt install -y ffmpeg');
   const url = await normalizeDouyin(await checkUrl(args.url));
+  assertVideoUrl(url);   // 普通网页/首页/登录页在这里被结构化拒绝，不进 yt-dlp
   // 同一个链接 + 同样参数已经在下载/已完成：直接复用
   const mp4 = String(args.container || '').toLowerCase() === 'mp4';
   const audioOnly = !!args.audio_only;
@@ -466,7 +533,7 @@ async function run(name, args, owner, live) {
     const j = await start(args, owner, live);
     await waitFor(j, 60000);
     return JSON.stringify(Object.assign({ ok: j.state !== 'failed' }, publicJob(j), j.state === 'running' ? { next: '还在下载，用 video_status(job_id) 继续查看，不要重新下载' } : {}));
-  } catch (e) { return JSON.stringify({ ok: false, error: String(e.message || e) }); }
+  } catch (e) { return JSON.stringify({ ok: false, error: String(e.message || e), ...(e.code ? { code: e.code, kind: e.kind, hint: e.hint } : {}) }); }
 }
 
 /* HTTP 取文件：返回 { file, name, size } 或 null（调用方负责校验登录） */
@@ -503,7 +570,7 @@ const TOOLS = [
     type: 'function',
     function: {
       name: 'download_video',
-      description: '下载视频链接（YouTube/B站/X/抖音等 yt-dlp 支持的站点）到服务器，保存站点提供的最高画质原始流，只封装不转码，画质无损；返回下载链接（需登录访问，保留 24 小时）。只用于用户有权保存的内容；有 DRM、需要会员/登录才能看的视频下不了。最多等 60 秒，没完成会返回 job_id，用 video_status 继续查，不要重复下载。返回里的 download_path 要原样写给用户（拼上网站域名即可点击下载）。',
+      description: '下载明确的视频页链接（YouTube/B站/X/抖音等的具体视频页）或媒体直链到服务器；普通网页/站点首页/登录页会被直接拒绝（打开网页用浏览器工具，不要用本工具），保存站点提供的最高画质原始流，只封装不转码，画质无损；返回下载链接（需登录访问，保留 24 小时）。只用于用户有权保存的内容；有 DRM、需要会员/登录才能看的视频下不了。最多等 60 秒，没完成会返回 job_id，用 video_status 继续查，不要重复下载。返回里的 download_path 要原样写给用户（拼上网站域名即可点击下载）。',
       parameters: {
         type: 'object',
         properties: {
@@ -525,4 +592,4 @@ const TOOLS = [
   },
 ];
 
-module.exports = { NAMES, TOOLS, status, run, fileFor, playFor, latest, onSettled, INSTALL_HINT };
+module.exports = { NAMES, TOOLS, status, run, fileFor, playFor, latest, onSettled, INSTALL_HINT, classifyVideoUrl, assertVideoUrl };
