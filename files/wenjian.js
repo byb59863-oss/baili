@@ -1757,11 +1757,13 @@ async function aiSend(owner, o) {
     const KS = { archive: 'zip', zip: 'zip', image: 'image', img: 'image', picture: 'image', video: 'video', html: 'html', web: 'html', webpage: 'html', apk: 'apk', app: 'apk', other: 'other' };
     const TEXT_EXTS = ['txt', 'md', 'markdown', 'mdx', 'mdtxt', 'mdown', 'adoc', 'diff', 'patch', 'ipynb', 'json', 'csv', 'tsv', 'log', 'xml', 'yml', 'yaml', 'ini', 'conf', 'js', 'ts', 'py', 'java', 'c', 'cpp', 'h', 'go', 'rs', 'sh', 'css', 'sql'];
     const extList = k === 'text' || k === 'code' || k === 'doc' ? TEXT_EXTS : (k && !KS[k] && /^[a-z0-9]{1,8}$/.test(k) ? [k] : null);   // txt / pdf / md…：按扩展名找；text = 所有文本类
+    const excl = (Array.isArray(o.exclude_names) ? o.exclude_names : []).map(String).filter(Boolean).slice(0, 20);
+    const exclSql = excl.length ? ` AND name NOT IN (${excl.map(() => '?').join(',')})` : '';
     const [r] = extList
-      ? await p.query(`SELECT id,kind,name,size,gd_id FROM ${T.files} WHERE owner_key=? AND tier='page' AND (${extList.map(() => 'LOWER(name) LIKE ?').join(' OR ')}) ORDER BY RAND() LIMIT 1`, [String(owner)].concat(extList.map((e) => '%.' + e)))
+      ? await p.query(`SELECT id,kind,name,size,gd_id FROM ${T.files} WHERE owner_key=? AND tier='page' AND (${extList.map(() => 'LOWER(name) LIKE ?').join(' OR ')})${exclSql} ORDER BY RAND() LIMIT 1`, [String(owner)].concat(extList.map((e) => '%.' + e), excl))
       : k
-      ? await p.query(`SELECT id,kind,name,size,gd_id FROM ${T.files} WHERE owner_key=? AND tier='page' AND kind=? ORDER BY RAND() LIMIT 1`, [String(owner), KS[k] || k])
-      : await p.query(`SELECT id,kind,name,size,gd_id FROM ${T.files} WHERE owner_key=? AND tier='page' ORDER BY RAND() LIMIT 1`, [String(owner)]);
+      ? await p.query(`SELECT id,kind,name,size,gd_id FROM ${T.files} WHERE owner_key=? AND tier='page' AND kind=?${exclSql} ORDER BY RAND() LIMIT 1`, [String(owner), KS[k] || k].concat(excl))
+      : await p.query(`SELECT id,kind,name,size,gd_id FROM ${T.files} WHERE owner_key=? AND tier='page'${exclSql} ORDER BY RAND() LIMIT 1`, [String(owner)].concat(excl));
     if (r[0]) rows.push(r[0]); else missing.push(k || 'random');
   }
   if (rows.length > AI_SEND_MAX_FILES) throw bad('一次最多发 ' + AI_SEND_MAX_FILES + ' 个文件，请分几次');

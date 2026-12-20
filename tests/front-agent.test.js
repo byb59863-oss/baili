@@ -247,3 +247,19 @@ test('派活关口：用户说打开x、对话员派成小红书时按原话改�
   assert.doesNotMatch(ex.spawn[0].prompt, /小红书|xiaohongshu/);
   assert.match(ex.spawn[0].prompt, /x\.com/);
 });
+
+// 随机发文件承接上文：再发一个/发啊 继承上一次随机指令的类型
+{
+  const hist = [
+    { role: 'user', content: '文件库随机发一个HTML给我' },
+    { role: 'assistant', content: '随机给你挑了一个：「青黛商城首页.html」，原文件发你了。' },
+  ];
+  assert.deepEqual(fa.directIntent('再发一个', hist), { kind: 'random_file', randomKind: 'html', continuation: true });
+  assert.deepEqual(fa.directIntent('发啊', hist), { kind: 'random_file', randomKind: 'html', continuation: true });
+  assert.deepEqual(fa.directIntent('再来一个', hist), { kind: 'random_file', randomKind: 'html', continuation: true });
+  assert.equal(fa.directIntent('再发一个', [{ role: 'user', content: '你好' }]), null, '上文没有随机发文件不触发');
+  assert.equal(fa.directIntent('发啊', []), null);
+  const histV = [{ role: 'user', content: '随机发一个视频' }, { role: 'assistant', content: '随机给你挑了一个视频：「a.mp4」' }];
+  assert.equal(fa.directIntent('换一个', histV).randomKind, 'video');
+}
+console.log('front-agent continuation tests passed');

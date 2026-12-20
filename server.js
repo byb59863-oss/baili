@@ -3414,7 +3414,7 @@ async function handleChatCore(body) {
   try {
     const lastUD = allMessages.length ? allMessages[allMessages.length - 1] : null;
     if (sess && !voice && !body.__taskStep && lastUD && lastUD.role === 'user' && !(lastUD.images && lastUD.images.length)) {
-      const di = frontAgent.directIntent(lastUD.content);
+      const di = frontAgent.directIntent(lastUD.content, allMessages.slice(0, -1));
       if (di) {
         const ownerD = String(sess.sub);
         const attOf = (it) => it.type === 'image' ? { kind: 'image', name: it.filename, url: it.url }
@@ -3430,13 +3430,18 @@ async function handleChatCore(body) {
         if (di.kind === 'random_file' && (di.randomKind === 'video' || di.randomKind === 'image')) {
           // 原画质直发（和上面文件库随机钩子一致）：只挑 id，附件走 &orig= 原文件，不内嵌压缩/转码
           const r = await wenjian.aiList(ownerD, { kind: di.randomKind, limit: 200, scope: 'page' });
-          const items = (r && r.items) || [];
+          const exclV = allMessages.slice(0, -1).filter((m) => m.role === 'assistant').slice(-6)
+            .flatMap((m) => [...String(m.content || '').matchAll(/随机给你挑了一个[^「]*「([^」]+)」/g)].map((x) => x[1]));
+          const items = ((r && r.items) || []).filter((x) => !exclV.includes(x.name));
           if (items.length) {
             const pick = items[Math.floor(Math.random() * items.length)];
             done = { text: '随机给你挑了一个' + (di.randomKind === 'video' ? '视频' : '照片') + '：「' + pick.name + '」', atts: [{ kind: di.randomKind, name: pick.name, url: '/api/wenjian/file?id=' + pick.id + '&orig=' + di.randomKind }] };
           } else done = { text: '文件库里还没有' + (di.randomKind === 'video' ? '视频' : '照片') + '，没法随机发。', atts: [] };
         } else if (di.kind === 'random_file') {
-          const got = await sendItems({ random_kind: di.randomKind || undefined, random: !di.randomKind });
+          // 不重复刚发过的：从最近助手回复里解析「随机给你挑了一个…：「名字」」排除掉
+          const exclNames = allMessages.slice(0, -1).filter((m) => m.role === 'assistant').slice(-6)
+            .flatMap((m) => [...String(m.content || '').matchAll(/随机给你挑了一个[^「]*「([^」]+)」/g)].map((x) => x[1]));
+          const got = await sendItems({ random_kind: di.randomKind || undefined, random: !di.randomKind, exclude_names: exclNames });
           done = got ? { text: '随机给你挑了一个：「' + got.names[0] + '」，原文件发你了。', atts: got.atts }
             : { text: '文件库里没有这一类文件，没法随机发。', atts: [] };
         } else if (di.kind === 'send_named') {

@@ -212,7 +212,7 @@ const KIND_WORDS = [
   [/markdown|\bmd\b/i, 'md', 'md'],
 ];
 const SITE_MAP = { '小红书': 'https://www.xiaohongshu.com/explore', '抖音': 'https://www.douyin.com/', 'b站': 'https://www.bilibili.com/', '哔哩哔哩': 'https://www.bilibili.com/', '知乎': 'https://www.zhihu.com/', '微博': 'https://weibo.com/', '淘宝': 'https://www.taobao.com/', '京东': 'https://www.jd.com/', '百度': 'https://www.baidu.com/', '谷歌': 'https://www.google.com/', 'github': 'https://github.com/', 'youtube': 'https://www.youtube.com/', '油管': 'https://www.youtube.com/', 'claude': 'https://claude.ai/', 'chatgpt': 'https://chatgpt.com/', 'copilot': 'https://copilot.microsoft.com/', 'gemini': 'https://gemini.google.com/', '推特': 'https://x.com/', 'twitter': 'https://x.com/', 'x': 'https://x.com/', 'instagram': 'https://www.instagram.com/', 'facebook': 'https://www.facebook.com/', 'tiktok': 'https://www.tiktok.com/', 'reddit': 'https://www.reddit.com/', '微软': 'https://www.microsoft.com/', 'microsoft': 'https://www.microsoft.com/', '苹果': 'https://www.apple.com/', 'apple': 'https://www.apple.com/', '亚马逊': 'https://www.amazon.com/', 'amazon': 'https://www.amazon.com/', '快手': 'https://www.kuaishou.com/', '豆瓣': 'https://www.douban.com/', '美团': 'https://www.meituan.com/', '拼多多': 'https://www.pinduoduo.com/', '网易': 'https://www.163.com/', '腾讯': 'https://www.tencent.com/', '阿里巴巴': 'https://www.alibaba.com/', '今日头条': 'https://www.toutiao.com/', '头条': 'https://www.toutiao.com/', 'csdn': 'https://www.csdn.net/', '掘金': 'https://juejin.cn/', '必应': 'https://www.bing.com/', 'bing': 'https://www.bing.com/', '维基百科': 'https://zh.wikipedia.org/', 'wikipedia': 'https://www.wikipedia.org/', 'stackoverflow': 'https://stackoverflow.com/' };
-function directIntent(userText) {
+function directIntent(userText, history) {
   const t = stripEmo(userText).replace(/\s+/g, ' ').trim();
   if (!t || t.length > 300) return null;
   if (NEGATED_ACTION.test(t)) return null;
@@ -234,6 +234,20 @@ function directIntent(userText) {
   if (/^(请|麻烦|帮我|给我|发我|发给我|来个|来一个|发个|要|我要)?\s*(vpn|订阅卡片?|订阅链接|订阅地址|节点链接|节点)\s*(发我|发给我|给我|来一个|来个)?[。！!~～\s]*$/i.test(t)) return { kind: 'vpn_card' };
   const kindHit = KIND_WORDS.find(([re]) => re.test(t));
   const library = /(文件库|库里|文件里)/.test(t);
+  // 承接上文的短指令：「再发一个/发啊/再来一个/换一个」——本身没有类型信息，
+  // 回看最近几轮用户原话，找到上一次随机发文件指令就继承它的类型继续发（此前只认当前句，
+  // 后续短指令落到对话员，只答应不发）。历史里没有随机发文件则不触发，避免误发。
+  if (/^(再|继续|接着|还|又)?\s*(发|来|抽|挑|换)(一个|一张|一段|一份|个)?(啊|呀|吧|嘛)?[。！!~～\s]*$/.test(t) && Array.isArray(history)) {
+    const prev = history.filter((m) => m && m.role === 'user').slice(-6).reverse();
+    for (const m of prev) {
+      const pt = stripEmo(m.content || '');
+      if (/(随机|随便|任意)/.test(pt) && /(发|抽|挑|选|来|给)/.test(pt)) {
+        const pk = KIND_WORDS.find(([re]) => re.test(pt));
+        return { kind: 'random_file', randomKind: pk ? pk[1] : '', continuation: true };
+      }
+    }
+    return null;
+  }
   // 随机发一个（任意类型或点名类型）
   if (/(随机|随便|任意)/.test(t) && /(发|抽|挑|选|来|给)/.test(t) && !/(删|整理|清理|改名|重命名|下载|上传)/.test(t)) {
     if (kindHit) return { kind: 'random_file', randomKind: kindHit[1] };
