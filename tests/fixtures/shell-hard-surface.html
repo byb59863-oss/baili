@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>硬表面模型</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#0e0f12}canvas{display:block;touch-action:none}</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r187/three.min.js"></script>
+<script>if(!window.THREE) document.write('<script src="https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.min.js"><\/script>');</script>
+<!--KIT-->
+</head>
+<body>
+<script>
+KIT.boot(async function () {
+  var S = KIT.setup({ bg: [0x2b2e35, 0x0e0f12], exposure: 1.0, fov: 34, camPos: [3.4, 2.0, 3.8], target: [0, 0.55, 0], groundY: 0, shadowSize: 8, aoSize: 12 });
+  var group = new THREE.Group();
+  S.scene.add(group);
+  var scene = group;          // 部件函数的第二个参数：部件各自的子组都挂在 group 下，外壳统一贴地、取景
+  var __PARTROOT = group;     // parallel-build 的 wrapPart 用它把每个部件放进自己的子组
+  var stats = { meshes: 0, triangles: 0 };
+  function add(geo, mat) {
+    var m = new THREE.Mesh(geo, mat);
+    m.castShadow = true; m.receiveShadow = true;
+    group.add(m); stats.meshes++;
+    stats.triangles += geo.index ? geo.index.count / 3 : geo.attributes.position.count / 3;
+    return m;
+  }
+/*@@PARTS@@*/
+  group.updateMatrixWorld(true);
+  var __b0 = new THREE.Box3().setFromObject(group), __s0 = __b0.getSize(new THREE.Vector3()), __m0 = Math.max(__s0.x, __s0.y, __s0.z);
+  if (isFinite(__m0) && __m0 > 0 && (__m0 > 12 || __m0 < 0.4)) { group.scale.setScalar(4 / __m0); window.__AUTO_SCALE = 4 / __m0; }   // 部件按厘米/毫米等真实单位建模：自动缩到约 4 个场景单位（相机远裁剪 300、阴影范围都是按这个量级定的），否则整页只剩背景
+  group.updateMatrixWorld(true);
+  var lb = new THREE.Box3().setFromObject(group);
+  group.position.y -= lb.min.y;
+  group.updateMatrixWorld(true);
+  var fb = new THREE.Box3().setFromObject(group);
+  var sz = fb.getSize(new THREE.Vector3());
+  var r3 = function (v) { return +v.toFixed(4); };
+  var cen = [(fb.min.x + fb.max.x) / 2, (fb.min.y + fb.max.y) / 2, (fb.min.z + fb.max.z) / 2];
+  var rad = Math.max(sz.x, sz.y, sz.z) / 2;
+  var dist = Math.max(1.8, rad / Math.sin(S.camera.fov * Math.PI / 360) * 1.25);
+  if (S.controls && S.controls.frame) S.controls.frame(cen, dist);
+  stats.bbox = [sz.x, sz.y, sz.z].map(r3);
+  stats.bboxMin = [fb.min.x, fb.min.y, fb.min.z].map(r3);
+  stats.bboxMax = [fb.max.x, fb.max.y, fb.max.z].map(r3);
+  stats.minY = stats.bboxMin[1];
+  stats.cam = [S.camera.position.x, S.camera.position.y, S.camera.position.z].map(r3);
+  stats.dist = r3(S.camera.position.distanceTo(new THREE.Vector3(cen[0], cen[1], cen[2])));
+  stats.fov = S.camera.fov;
+  stats.parts = group.children.map(function (m) { var b = new THREE.Box3().setFromObject(m); return [b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z].map(r3); });
+  window.__MODEL_STATS__ = stats;
+  document.body.setAttribute('data-model-stats', JSON.stringify(stats));
+  KIT.ui('硬表面模型', '拖拽旋转 · 滚轮缩放');
+});
+KIT.run(function () {});
+</script>
+</body>
+</html>
