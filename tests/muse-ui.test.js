@@ -97,3 +97,12 @@ test('顶部任务条：没有速度时不显示速度；任务都没了就收�
   act = []; e.timers.splice(0).forEach((t) => t.fn()); await new Promise((r) => setTimeout(r, 20));
   assert.equal(e.chips.parentNode.last.style.display, 'none');
 });
+
+test('任务汇报进 history 时带 taskReport 来源标记', async () => {
+  const notice = { id: 't9', conv: 'c1', title: '写补丁', status: 'done', updatedAt: Date.now(), text: '补丁好了', deliver: { text: 'x', atts: [] }, files: [] };
+  const e = env({ feed: () => ({ active: [], notices: [notice] }) });
+  await e.ctx.window.MuseUI.poll(); await new Promise((r) => setTimeout(r, 20));
+  e.timers.forEach((t) => t.fn()); await new Promise((r) => setTimeout(r, 20));
+  assert.equal(e.hist[0].taskReport.id, 't9');
+  assert.equal(e.hist[0].taskReport.title, '写补丁');
+});

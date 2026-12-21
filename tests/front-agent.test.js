@@ -502,3 +502,39 @@ test('敏感信息：只取最近用户消息里「会被打码」的原文，�
   assert.equal(fa.recentSensitiveUserText([{ role: 'user', content: '试啊' }], redact), '');
   assert.equal(fa.recentSensitiveUserText(msgs, null), '');
 });
+
+test('兜底恢复相关性：旧任务/站点冲突/已交代完的不许猜着恢复，近期同站点的可以', () => {
+  const fa = require('../chat/front-agent');
+  const now = Date.now();
+  const old = { id: 'OLD', conv: 'main', title: '让Claude写补丁', status: 'paused', siteHost: 'claude.ai', createdAt: now - 8 * 3600000, updatedAt: now - 8 * 3600000 };
+  const recent = { id: 'NEW', conv: 'main', title: 'GPT结账填卡', status: 'failed', siteHost: 'chatgpt.com', createdAt: now - 600000, updatedAt: now - 60000 };
+  const site = { name: 'GPT', url: 'https://chatgpt.com/checkout/x' };
+  assert.equal(fa.pickResumeTarget([old], 'main', { currentSite: site, now }).task, null, '8小时前的旧任务不恢复');
+  assert.equal(fa.pickResumeTarget([{ ...recent, siteHost: 'claude.ai' }], 'main', { currentSite: site, now }).task, null, '站点冲突不恢复');
+  assert.equal(fa.pickResumeTarget([old, recent], 'main', { currentSite: site, now }).task.id, 'NEW');
+  const notified = { ...recent, updatedAt: now - 3600000, notifiedAt: now - 3500000 };
+  assert.equal(fa.pickResumeTarget([notified], 'main', { currentSite: site, now }).task, null, '已交代完退出可恢复集合');
+});
+test('repair 可用时 missing-action 不预填兜底恢复', () => {
+  const fa = require('../chat/front-agent');
+  const list = [{ id: 'T1', conv: 'main', title: '结账', status: 'failed', createdAt: Date.now() - 60000, updatedAt: Date.now() - 1000 }];
+  const ex = fa.extract('行，我这就去填。', list);
+  const plan = fa.reconcileAction(ex, { list, conv: 'main', userText: '输入吧', repairAvailable: true });
+  assert.equal(plan.repair, 'missing-action');
+  assert.deepEqual(plan.resume, [], 'repair 还没说话不许抓旧任务');
+  const plan2 = fa.reconcileAction(ex, { list, conv: 'main', userText: '输入吧', repairAvailable: true, repaired: true });
+  assert.deepEqual(plan2.resume, ['T1'], '补完仍对不上才走相关性兜底');
+});
+test('历史构造：任务汇报带来源标记，旧汇报折叠，不当当前事实', () => {
+  const fa = require('../chat/front-agent');
+  const msgs = [
+    { role: 'assistant', content: '补丁都弄好了 files.zip', taskReport: { id: 'a', title: '写补丁', status: 'done' } },
+    { role: 'assistant', content: '第二件汇报', taskReport: { id: 'b', title: '查资料', status: 'done' } },
+    { role: 'assistant', content: '第三件汇报', taskReport: { id: 'c', title: '下载', status: 'failed' } },
+    { role: 'user', content: '输入吧' },
+  ];
+  const out = fa.historyForModel(msgs);
+  assert.match(out[0].content, /后台任务汇报（已交代完，不是当前对话的话题：写补丁/);
+  assert.match(out[2].content, /后台任务汇报/);
+  assert.equal(out[3].content, '输入吧');
+});

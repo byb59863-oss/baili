@@ -1767,7 +1767,7 @@ ui.search = false;
 function saveUI() { try { localStorage.setItem(UI_STORE, JSON.stringify(ui)); } catch (e) {} }
 // ---- 音色（通义 TTS）：id 要和 server 的 voice 参数一致；加音色就在这里加一行 ----
 const VOICES = [
-  { id: 'qwen:baiqinglan_v3.1',   engine: 'qwen', voice: 'baiqinglan_v3.1',   name: '白清岚',   desc: '默认音色' },
+  { id: 'qwen:your-cloned-voice-id',   engine: 'qwen', voice: 'your-cloned-voice-id',   name: '白清岚',   desc: '默认音色' },
   { id: 'qwen:anyuqing_v3.1',     engine: 'qwen', voice: 'anyuqing_v3.1',     name: '安语晴',   desc: '甜妹音' },
   { id: 'qwen:longanlingxi_v3.1', engine: 'qwen', voice: 'longanlingxi_v3.1', name: '龙安灵希', desc: '可爱甜美音' },
   { id: 'qwen:anruorou_v3.1',     engine: 'qwen', voice: 'anruorou_v3.1',     name: '安若柔',   desc: '气声音' },
@@ -2338,16 +2338,25 @@ function bailiHelperMain(init, off) {
 // 沙箱 iframe 不带登录 Cookie，/media-files/xxx.mp4 会 401（视频黑屏）：给页面里的站内视频地址换成带签名的（6 小时有效）。没有视频时原样返回
 async function signMediaInHtml(html) {
   const h = String(html || '');
-  const names = [...new Set((h.match(/\/media-files\/[a-f0-9]{24}\.mp4(?![\w?])/g) || []).map((u) => u.slice(13)))];
-  const wjIds = [...new Set((h.match(/\/api\/wenjian\/file\?id=[a-f0-9]{24}(?![\w&])/g) || []).map((u) => u.slice(-24)))];
+  // 未签名 + 已签名但已过期/快过期（5 分钟内）的都要换签：以前只认未签名，
+  // 签名过期后整页视频 401「请先登录」刷屏（2026-12-21 实测 40 次）
+  const soon = Date.now() + 5 * 60000;
+  const stale = (qs) => { const m = /[?&]e=(\d+)/.exec(qs || ''); return !m || Number(m[1]) < soon; };
+  const names = [...new Set([...h.matchAll(/\/media-files\/([a-f0-9]{24}\.mp4)(\?[^\s"'<>]*)?/g)].filter((m) => stale(m[2])).map((m) => m[1]))];
+  const wjIds = [...new Set([...h.matchAll(/\/api\/wenjian\/file\?id=([a-f0-9]{24})(&[^\s"'<>]*)?/g)].filter((m) => stale(m[2])).map((m) => m[1]))];
   if (!names.length && !wjIds.length) return h;
   try {
     const r = await postJSON('/api/media-sign', { names, wjIds });
-    return h.replace(/\/media-files\/([a-f0-9]{24}\.mp4)(?![\w?])/g, (m, n) => m + ((r.sigs && r.sigs[n]) || ''))
-      .replace(/\/api\/wenjian\/file\?id=([a-f0-9]{24})(?![\w&])/g, (m, n) => m + ((r.wj && r.wj[n]) || ''));
+    return h.replace(/\/media-files\/([a-f0-9]{24}\.mp4)(\?[^\s"'<>]*)?/g, (m, n, qs) => (stale(qs) && r.sigs && r.sigs[n] ? '/media-files/' + n + r.sigs[n] : m))
+      .replace(/\/api\/wenjian\/file\?id=([a-f0-9]{24})(&[^\s"'<>]*)?/g, (m, n, qs) => {
+        if (!stale(qs) || !r.wj || !r.wj[n]) return m;
+        if (!qs) return '/api/wenjian/file?id=' + n + r.wj[n];
+        if (/[?&]e=\d+/.test(qs)) return '/api/wenjian/file?id=' + n + r.wj[n];   // 旧签名整段换新
+        return m + r.wj[n];   // orig/poster 等参数保留，签名追加
+      });
   } catch (e) { return h; }
 }
-const hasSiteMedia = (h) => /\/media-files\/[a-f0-9]{24}\.mp4(?![\w?])|\/api\/wenjian\/file\?id=[a-f0-9]{24}(?![\w&])/.test(String(h || ''));
+const hasSiteMedia = (h) => /\/media-files\/[a-f0-9]{24}\.mp4|\/api\/wenjian\/file\?id=[a-f0-9]{24}/.test(String(h || ''));
 function withBailiHelper(html, name) {
   let init = {};
   try { const v = localStorage.getItem(pageStoreKey(name || 'page', '_ls')); if (v) init = JSON.parse(v) || {}; } catch (e) {}
@@ -4369,7 +4378,9 @@ function buildMessages(custom) {
     // 这条回复里的图是哪个模型画的（服务器 / Agent 记录的真实模型名）：写进上下文，用户问起时白莉才答得对
     const mdls = Array.from(new Set([].concat(m.imgModels || [], (m.agentImages || []).map((x) => x && x.model).filter(Boolean))));
     const c2 = mdls.length ? c + '\n【系统记录（用户看不到）：上面这条回复里的图片由「' + mdls.join('」「') + '」生成。用户问用了哪个模型就如实照这个说，不要猜。】' : c;
-    return files.length ? { role: 'assistant', content: c2, files } : { role: 'assistant', content: c2 };
+    const outA = files.length ? { role: 'assistant', content: c2, files } : { role: 'assistant', content: c2 };
+    if (m.taskReport) outA.taskReport = m.taskReport;   // 任务汇报来源标记透传给服务器，历史构造时与普通对话分开
+    return outA;
   });
   const note = pageStateNote();
   if (note) for (let k = built.length - 1; k >= 0; k--) if (built[k].role === 'user') { built[k].content = (built[k].content || '') + note; break; }

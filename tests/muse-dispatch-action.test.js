@@ -27,6 +27,7 @@ function harness(tasks) {
     redactText: (x) => String(x).replace(/\d{13,19}/g, '[已打码]'), currentSiteOf: () => null, slimSession: () => ({}),
     probeGuessedSite: async () => true, hostOfUrl: () => '', sameSiteHost: () => true, liveViewOf: () => null, accessForSession: () => ({}),
     aegntBrowser: { preopenLive: async () => null }, currentSiteByOwner: new Map(),
+    verifyResultClaim: require('../task/result-evidence').verifyResultClaim,
   };
   const names = Object.keys(stubs);
   const fn = new Function(...names, src.slice(i, j) + '\nreturn museDispatch;')(...names.map((n) => stubs[n]));
@@ -99,4 +100,19 @@ test('正常派活不受影响：dispatch + 派活标记 → 新建一次，不�
   await h.run('好，在做了。\n【派活：做互动水族箱网页｜做一个互动水族箱网页】\n【动作：dispatch】', chat(['user', '帮我做一个互动水族箱网页']));
   assert.equal(h.engine.calls.filter((c) => c[0] === 'create').length, 1);
   assert.equal(h.engine.calls.filter((c) => c[0] === 'resume').length, 0);
+});
+test('事故复现：当前在 GPT 结账页说「输入吧」，missing-action 先 repair 派新活，绝不恢复旧 Claude 任务', { skip }, async () => {
+  const old = mk({ id: 'OLD', title: '让Claude写结构化动作补丁', status: 'paused', siteHost: 'claude.ai', createdAt: Date.now() - 8 * 3600000, updatedAt: Date.now() - 8 * 3600000 });
+  const h = harness([old]);
+  const msgs = chat(['user', '打开GPT'], ['assistant', '打开了'], ['user', '输入吧']);
+  const r = await h.run('行，我这就把卡的信息填进结账页。', msgs, { repair: async () => '【派活：在GPT结账页填写｜在 https://chatgpt.com/checkout 页面按用户要求填写】\n【动作：dispatch】' });
+  assert.equal(h.engine.calls.filter((c) => c[0] === 'resume').length, 0, '不得恢复旧任务');
+  assert.equal(h.engine.calls.filter((c) => c[0] === 'create').length, 1, '应按当前站点派新活');
+  assert.ok(r.text.length > 0);
+});
+test('编造结果断言无证据：回复说卡被拒但任务无证据 → 改述未确认', { skip }, async () => {
+  const h = harness([mk({ status: 'done', memo: '' })]);
+  const r = await h.run('上次那张卡被支付页拒了，卡号校验没过，换张卡再试。\n【动作：none】', chat(['user', '怎么样了']));
+  assert.doesNotMatch(r.text, /被支付页拒了/);
+  assert.match(r.text, /未确认/);
 });
