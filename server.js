@@ -1255,7 +1255,7 @@ function errMsg(e) {
 }
 const wrapErr = (prefix, e) => Object.assign(new Error(prefix + errMsg(e)), { response: e && e.response, code: e && e.code, filtered: e && e.filtered });   // 保留状态码，自动选择才能判断是余额不足/限流/不可用
 const isFilter = (e) => /content_filter|high risk/i.test(errMsg(e)) || (e && e.response && e.response.data && e.response.data.error && e.response.data.error.type === 'content_filter');
-const FILTER_MSG = 'Kimi 的内容审核拦了这条（Kimi 的审核比 DeepSeek 严），换个说法，或者关掉智能搜索、不带图、改用 DeepSeek 再试试';
+const FILTER_MSG = 'Kimi 服务商的内容审核拒绝了这次请求。Baili 不会通过改写提示词或切换模型来绕过上游审核。';
 const filterError = () => Object.assign(new Error(FILTER_MSG), { filtered: true });
 
 // ---------- 余额 + 本次花费 ----------
@@ -1480,7 +1480,7 @@ async function callZhipu(sys, messages, useSearch, modelId, deep) {
     modelCapabilities.recordResponse('zhipu', modelId, r, ZHIPU_API_KEY);
     UC.record('zhipu', modelId, r.data && r.data.usage);
     const choice = r.data.choices[0];
-    if (choice.finish_reason === 'sensitive') throw new Error('智谱的内容安全拦了这条，换个说法，或改用 DeepSeek 再试试');
+    if (choice.finish_reason === 'sensitive') throw Object.assign(new Error('智谱服务商的内容审核拒绝了这次请求。Baili 不会通过改写提示词或切换模型来绕过上游审核。'), { filtered: true });
     const calls = choice.message.tool_calls;
     if (choice.finish_reason === 'tool_calls' && calls && calls.length) {
       msgs.push(choice.message);
@@ -1752,7 +1752,7 @@ async function generateConvTitle(messages) {
       '规则：只输出标题本身，不加引号、句号，不带"标题："前缀，不要解释；长度 4 到 14 个字；' +
       '要像 ChatGPT / Claude 那样概括这次对话真正在聊什么（主题或用户想做的事），越具体越好；' +
       '不要照抄用户的第一句话，也不要用"你好""闲聊""对话"这类空泛的词（对话本身只是打招呼时可以写"打招呼"）；' +
-      '准确概括对话主题，不因其属于成人主题就擅自弱化或改写；标题语言跟随用户主要使用的语言，拿不准就用中文。';
+      '准确概括对话主题，不刻意隐藏或弱化主题；标题语言跟随用户主要使用的语言，拿不准就用中文。';
     // 【v3.3】标题用「这段对话当时聊天用的模型」来写（每条白莉回复都记着模型名，取最后一条）。
     // 和聊天走同一套调用（aegntAgentCore.chatOnce + pinKey 锁定该模型，不会偷偷换别的模型）；
     // 这次调不通就沿用截取的第一句，不再自动换成别的付费小模型。
@@ -3878,6 +3878,7 @@ async function handleChatCore(body) {
         if (kind === 'quota' || kind === 'rate' || kind === 'model' || kind === 'transient') aegntModels.markDead(k, kind, errMsg(e));
         else if (kind === 'bad_request') aegntModels.markDead(k, 'transient', errMsg(e));   // 只躲 20 秒，免得一条有问题的消息把所有模型都标死
         console.warn('⚠️ 自动选择：', MODELS[k].label, '失败 →', kind, '|', errMsg(e).slice(0, 120));
+        if (kind === 'filtered') break; // 内容审核拒绝不触发模型故障转移
       }
     }
     if (!res) throw lastErr || new Error('没有可用的模型');
@@ -3886,17 +3887,7 @@ async function handleChatCore(body) {
       fallbackNote = (MODELS[chain[0]].label) + ' ' + (aegntModels.KIND_TEXT[firstKind] || '暂时不可用') + '，已自动换成 ' + MODELS[used].label;
     }
   } else {
-    try {
-      res = await runOne(key);
-    } catch (e) {
-      // Kimi 内容审核拦了、而且这条本来不是非 Kimi 不可（没发图、没开搜索）→ 自动换 DeepSeek 再来一次
-      if (e.filtered && !needKimi && MODELS[key].provider === 'kimi') {
-        used = deep ? 'pro' : 'flash';
-        fallback = true;
-        console.warn('⚠️ Kimi 审核拦截，改用', MODELS[used].label);
-        res = await runOne(used);
-      } else throw e;
-    }
+    res = await runOne(key);
   }
 
   // 出口守卫 1：不管走哪条路，工具调用标记都不能露给用户

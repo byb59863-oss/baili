@@ -77,8 +77,7 @@ const EV3 = require('./eval3d-metrics');   // 3D 建模指标（成功率 / 重�
          // 3D 规划→校验→编译（build_3d_model）   // 只进不退：网页修改必须比当前最好版本更好才保存
 const STEP_TIMEOUT_MS = Math.max(10000, Number(process.env.AEGNT_STEP_TIMEOUT_MS) || 90000);
 const { raceDeadline, withTimeoutMs } = require('../core/deadline');
-// 【提速】重试前的固定等待：内容审核 / 拒答重试前已经精简过上下文，不需要长退避（原 3s×n，最多累计 30s）；断连重试原 5s×n。
-const RETRY_BASE_FILTER_MS = Number(process.env.AEGNT_RETRY_FILTER_MS) >= 0 && process.env.AEGNT_RETRY_FILTER_MS !== undefined ? Number(process.env.AEGNT_RETRY_FILTER_MS) : 800;
+// 【提速】网络断连重试的固定等待；内容政策拒绝和模型自然语言拒答不再自动重试。
 const RETRY_BASE_TRANSIENT_MS = Number(process.env.AEGNT_RETRY_TRANSIENT_MS) >= 0 && process.env.AEGNT_RETRY_TRANSIENT_MS !== undefined ? Number(process.env.AEGNT_RETRY_TRANSIENT_MS) : 2000;
 // 【提速】前置准备（规划 / 经验检索）原来要全部做完才开始第 1 步，规划还是 high 思考强度、没有上限。现在各自设等待上限，超时就先开工。
 const PREP_PLAN_MS = process.env.AEGNT_PREP_PLAN_MS === undefined ? 10000 : (Number(process.env.AEGNT_PREP_PLAN_MS) || 0);   // 0 = 不设上限（回到旧行为）
@@ -452,15 +451,13 @@ async function generateImageWithWanxTool(deps, args, state) {
   if (args.edit_last_image) { const u = lastImageOf(state); if (u && refs.length < 3) refs.push(u); }
 
   const originalPrompt = String(args.prompt || '').slice(0, 1000);
-  // 忠实传递用户提示词：不擅自删除成人主题词，也不通过改写提示词规避模型服务商的审核。
-  // 服务商是否允许生成仍由其自身政策与返回结果决定。
+  // 按用户原文提交提示词。项目不自行删改成人主题词，也不通过换词/换描述来规避上游审核。
+  // 额度、网络等非审核故障由媒体层按正常故障策略处理；上游明确审核拒绝时直接返回。
   const art = await deps.generateImageWithWanx(originalPrompt, {
     ratio: args.ratio, quality: args.quality, text: args.text_in_image === undefined ? undefined : !!args.text_in_image,
     model: args.model || undefined, refs,
   });
-  if (!art || !(art.url || art.content)) {
-    throw new Error('图片服务没有返回可用图片；请检查所选模型、服务商政策、额度和 API 配置。');
-  }
+  if (!art || !(art.url || art.content)) throw new Error('生图服务没有返回图片结果');
 
   const filename = safeName(art.filename, 'wanx-' + Date.now() + '.png');
   const url = art.url || art.content || '';
@@ -1320,10 +1317,7 @@ async function raceBrowser(run, ctrl, ms) {
 // 返回 { message, finish, modelLabel, usedKey, switches:[{from,to,kind,text}] }
 // skip（可选）：本次任务里已经试过且失败的模型名单（Set）。chatOnce 会跳过名单里的，并把新失败的记进去；
 // 它只在这一次任务里生效——别人的 key 欠费不会连累其他账号（全局 markDead 对非开发者仍然被禁用，见 server.js）。
-// 内容审核拦截 / 模型拒答后：把较早的工具原文（网页全文、长输出）换成短摘要再重试。
-// 原因：每一步都会把整段历史重新发给模型，被拦的那段原文会原样再发，光「重试」永远过不去。
-// 只动旧的工具返回，最近 keepLast 条保留原样；返回被精简的条数。
-// 浏览器返回（JSON）里超长的 text 字段只留开头 1500 字，其余字段（状态、动作日志、URL、诊断）原样保留。解析失败返回 null，走原来的截断。
+// 大工具观察结果的上下文压缩仅用于正常上下文管理，不用于重试上游内容政策拒绝。
 const BROWSER_TEXT_KEEP = 800;
 function slimBrowserObservation(obs) {
   let o = null;
@@ -1342,20 +1336,6 @@ function slimBrowserObservation(obs) {
   }
   if (dg && Array.isArray(dg.interactive) && dg.interactive.length > 15) { dg.interactive = dg.interactive.slice(0, 15); changed = true; }
   return changed ? JSON.stringify(o) : null;
-}
-function trimRawObservations(messages, keepLast) {
-  const idx = [];
-  for (let i = messages.length - 1; i >= 1; i--) if (messages[i] && messages[i].role === 'tool') idx.push(i);
-  let n = 0;
-  for (const i of idx.slice(Math.max(0, keepLast))) {
-    const m = messages[i];
-    if (typeof m.content === 'string' && m.content.length > 600) {
-      const full = m.content.length;
-      m.content = m.content.slice(0, 300) + '\n…（内容审核拦截后已精简，原文 ' + full + ' 字已省略）';
-      n++;
-    }
-  }
-  return n;
 }
 // 模型拒答（没有 finish_reason 标记，之前会被当成结论交付）：短句 + 拒绝措辞
 const REFUSAL_RE = /^\s*(?:你好[，,]?\s*)?(?:抱歉[，,]?\s*)?(?:我)?(?:无法|不能)(?:给到|提供|协助|帮你|帮您|完成|处理)|无法给到相关内容|^\s*(?:I can(?:'|’)?t (?:help|assist|provide|do that)|I(?:'|’)?m (?:unable|not able) to)/i;   // 只认开头的拒绝句式，避免把「我无法确认价格，请以官网为准」这类诚实回答当成拒答
@@ -1419,13 +1399,8 @@ async function chatOnce(deps, modelKey, messages, tools, effort, maxTokens, skip
           break;
         }
         const kind = M.classifyError(e);
-        /* 【修复 7.5】内容审核拦截时尝试换模型而非直接抛出 */
-        if (kind === 'filtered') {
-          failures.push(m.label + '：内容审核拦截');
-          if (skip) skip.add(key);
-          prev = { key, kind };
-          break;
-        }
+        // 上游明确标记内容审核拒绝时立即停止；不得切换模型或改写提示词绕过审核。
+        if (kind === 'filtered') throw e;
         if (kind === 'bad_request' && !noThink && ((m.provider === 'bailian' && m.think === 'hybrid')))  { noThink = true; continue; }  // 思考参数被拒：关掉思考再试一次
         /* 【修复 7.5】transient 错误重试增加到 2 次，退避时间递增 */
         if (kind === 'transient' && attempt < 2) { await waitWithSignal(2000 * (attempt + 1), copts && copts.signal); continue; }
@@ -4579,7 +4554,7 @@ ${browserSt.installed && state.owner ? '【通用登录态处理链】首次打�
   // 保留 messages 和已完成步骤，换下一个本次任务里没试过的模型，重跑当前这一步。每个模型本次任务最多试一次。
   // 这份名单只在这一次任务里生效，不写全局「失效表」，所以只对自己的 key 有影响，不会连累其他账号。
   const triedModels = state.triedModels = new Set();
-  const SWITCHABLE = ['quota', 'rate', 'model', 'transient', 'bad_request'];
+  const SWITCHABLE = ['quota', 'rate', 'model', 'transient', 'bad_request']; // 内容审核拒绝不是可故障转移错误
   const pickNextModel = (kind) => {
     if (typeof M.smartNextModel === 'function') {
       const smart = M.smartNextModel(deps, modelKey, kind);
@@ -4786,7 +4761,7 @@ ${browserSt.installed && state.owner ? '【通用登录态处理链】首次打�
         console.log('[perf] step ' + step + ' 模型 ' + (Date.now() - _t0) + 'ms');
       } catch (e) {
         const kind = e && e.kind ? e.kind : M.classifyError(e);
-        if (!deps.pinKey || SWITCHABLE.includes(kind)) {   // 关了「自动选择」时只在额度/限流/不可用这类错误上换，其他错误照旧报出来（内容审核也允许换到别的模型）
+        if (SWITCHABLE.includes(kind)) {   // 仅额度/限流/模型故障/网络故障可自动切换；内容审核拒绝必须停止
           triedModels.add(modelKey);
           const next = pickNextModel(kind);
           if (next) {
@@ -4795,13 +4770,10 @@ ${browserSt.installed && state.owner ? '【通用登录态处理链】首次打�
             step--; continue;   // 同一步用新模型重跑，messages 和已完成步骤原样保留
           }
         }
-        // 内容审核拦截、且没有别的模型可换：精简较早的工具原文后同一步重试（最多 4 次）。不再直接结束任务让用户手动点重试。
-        if (kind === 'filtered' && !shouldStop() && (state.filterRetries = (state.filterRetries || 0) + 1) <= 4) {
-          const trimmed = trimRawObservations(messages, 2);
-          triedModels.delete(modelKey);
-          emit('note', { text: '⚠ 内容审核拦截，已精简较早的网页原文（' + trimmed + ' 条）后自动重试，第 ' + state.filterRetries + '/4 次，已完成的步骤都保留' });
-          await new Promise((r) => setTimeout(r, RETRY_BASE_FILTER_MS * state.filterRetries));
-          step--; continue;
+        if (kind === 'filtered') {
+          final = '当前 AI 服务商的内容审核拒绝了这次请求。Baili 不会通过删改提示词、切换模型或换浏览器入口来绕过上游审核。';
+          emit('final', { source: 'provider-filter' });
+          break;
         }
         // 上游断连（连接中途关闭 / 响应不完整 / 网络抖动）：没有别的模型可换时，同一步再试最多 2 次，已完成的步骤和进度都保留
         if (kind === 'transient' && !shouldStop() && (state.transientStreak = (state.transientStreak || 0) + 1) <= 2) {
@@ -4827,13 +4799,11 @@ ${browserSt.installed && state.owner ? '【通用登录态处理链】首次打�
       const calls = (msg.tool_calls || []).filter((c) => c.type === 'function');
       { const ids = new Set(); for (const c of calls) { let id = String(c.id || ''); if (!id || ids.has(id)) id = 'call_' + crypto.randomUUID(); c.id = id; ids.add(id); } }
       if (state.goal) state.goal.modelFails = 0;
-      if (!calls.length && looksLikeRefusal(msg.content) && state.steps.length && !shouldStop() && (state.filterRetries = (state.filterRetries || 0) + 1) <= 4) {
-        // 模型拒答了（不是真的没有结论）：不当成结果交付，精简后重试；拒答不再变成「任务完成」
-        const trimmed = trimRawObservations(messages, 2);
-        triedModels.delete(modelKey);
-        emit('note', { text: '⚠ 模型拒答了这一步，已精简较早的原文（' + trimmed + ' 条）后重试，第 ' + state.filterRetries + '/4 次' });
-        await new Promise((r) => setTimeout(r, RETRY_BASE_FILTER_MS * state.filterRetries));
-        step--; continue;
+      if (!calls.length && looksLikeRefusal(msg.content)) {
+        // 模型以自然语言拒绝时原样交付，不压缩上下文后重试，也不换模型规避拒绝。
+        final = String(msg.content || '').trim();
+        emit('final', { source: 'provider-refusal' });
+        break;
       }
       if (!calls.length && state.goal && !state.goal.achieved && !shouldStop()) {   // 目标没达成，光回一段文字不算做事：推回去继续
         const g = state.goal;

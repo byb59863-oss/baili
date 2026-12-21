@@ -302,10 +302,14 @@ function formatInterventionHint(intervention) {
   if (!intervention) return '';
   const lines = [`\n【⚠️ 元认知监控：${intervention.reason}】`];
   intervention.details.forEach(d => lines.push(`  - ${d}`));
-  if (intervention.action === 'force_retry' || intervention.action === 'escalate') {
-    lines.push('【强制继续】不要 final_answer 说做不到。立刻用完全不同的方法再试一次。');
-    lines.push('生图：保留用户原始提示词，不擅自删改成人主题描述；若服务商拒绝，向用户说明是上游模型限制，不通过同义词替换或换入口规避审核。');
-    lines.push('下载：换入口、用 browser + cookie，或 handoff。用户没说「停」就不许停。');
+  const policyBlocked = /content.?filter|policy|moderation|审核|审查|内容拦截|安全拒绝|拒绝生成/i.test(
+    [intervention.reason].concat(intervention.details || []).join(' ')
+  );
+  if (policyBlocked) {
+    lines.push('【上游内容政策拒绝】停止本次请求；不要改写、删词、拆分、换模型、换浏览器入口或用 Cookie 重试来规避审核。向用户说明这是上游服务商的拒绝，并如实给出允许范围内的替代帮助。');
+  } else if (intervention.action === 'force_retry' || intervention.action === 'escalate') {
+    lines.push('【调整执行策略】仅对网络、额度或工具故障尝试不同的正常方法；遇到上游内容政策拒绝必须停止，不得规避。');
+    lines.push('下载：只使用网站授权且用户有权访问的正常入口；不要绕过登录、付费、DRM 或访问控制。');
     lines.push('如实报告「第 N 次失败，原因 XXX，正在换第 N+1 种方法」，禁止编造已完成。');
   } else if (intervention.action === 'reflect') {
     lines.push('请在下一步先回顾已做的事，评估是否在正确方向上，再决定继续还是调整。');

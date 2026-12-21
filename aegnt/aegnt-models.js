@@ -269,7 +269,7 @@ function status(deps) {
  * @param {string} errorKind - classifyError 返回的错误分类
  *   - 'quota': 额度用完 → 优先换免费/低成本模型
  *   - 'rate': 限流 → 换不同厂商的同级模型
- *   - 'filtered': 内容审核 → 换审核策略更宽松的模型
+ *   - 'filtered': 上游内容审核拒绝 → 停止本次请求，不切换模型
  *   - 'bad_request': 请求被拒 → 换兼容性更好的模型
  *   - 'transient': 网络/服务异常 → 等待后重试同一模型（不切换）
  *   - 'model': 模型不可用 → 走原有候选链
@@ -320,21 +320,8 @@ function smartNextModel(deps, currentKey, errorKind) {
       break;
 
     case 'filtered':
-      // 内容审核 → 换审核策略更宽松的模型
-      // 经验排序：Gemini > DeepSeek > Qwen > Kimi > GLM
-      {
-        const FILTER_ORDER = ['gemini', 'deepseek', 'bailian', 'kimi', 'zhipu'];
-        for (const provider of FILTER_ORDER) {
-          for (const tier of ['mid', 'pro', 'lite']) {
-            const chain = tierChain(deps, tier);
-            for (const k of chain) {
-              if (k !== currentKey && isAlive(k) && hasKey(deps, k)
-                  && MODELS[k] && MODELS[k].provider === provider) return k;
-            }
-          }
-        }
-      }
-      break;
+      // 上游内容审核拒绝不是故障转移条件；切换服务商会变成规避审核。
+      return null;
 
     case 'bad_request':
       // 请求被拒 → 换兼容性更好的模型（优先 OpenAI 兼容接口）

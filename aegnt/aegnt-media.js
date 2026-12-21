@@ -482,7 +482,7 @@ async function generateInner(cap, o) {
       const kind = classify(e);
       tried.push({ model: m.id, kind, why: KIND_TEXT[kind] || kind, msg: String(e.message || e).slice(0, 160) });
       console.warn('⚠️ 媒体模型 ' + m.id + ' 失败（' + (KIND_TEXT[kind] || kind) + '）：' + String(e.message || e).slice(0, 140) + ' → ' + (kind === 'filtered' ? '不再换模型' : '换下一个'));
-      if (kind === 'filtered') { const err = new Error('这个内容没通过百炼的内容审核，换个说法再试试。'); err.filtered = true; err.tried = tried; throw err; }
+      if (kind === 'filtered') { const err = new Error('百炼服务商的内容审核拒绝了这次媒体生成请求；Baili 不会通过改写提示词或切换模型来绕过审核。'); err.filtered = true; err.tried = tried; throw err; }
       applyKind(m.id, kind, e.message);
       if (!ctx().key) break;
     }
