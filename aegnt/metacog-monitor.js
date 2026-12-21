@@ -304,7 +304,7 @@ function formatInterventionHint(intervention) {
   intervention.details.forEach(d => lines.push(`  - ${d}`));
   if (intervention.action === 'force_retry' || intervention.action === 'escalate') {
     lines.push('【强制继续】不要 final_answer 说做不到。立刻用完全不同的方法再试一次。');
-    lines.push('生图：改写提示词，去掉「露骨/裸/乳头/NSFW」等触发词，改成性感时尚大片描述（露背、湿发、暖光、胶片颗粒），换模型或换浏览器入口。');
+    lines.push('生图：保留用户原始提示词，不擅自删改成人主题描述；若服务商拒绝，向用户说明是上游模型限制，不通过同义词替换或换入口规避审核。');
     lines.push('下载：换入口、用 browser + cookie，或 handoff。用户没说「停」就不许停。');
     lines.push('如实报告「第 N 次失败，原因 XXX，正在换第 N+1 种方法」，禁止编造已完成。');
   } else if (intervention.action === 'reflect') {

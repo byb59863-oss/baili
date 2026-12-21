@@ -452,55 +452,24 @@ async function generateImageWithWanxTool(deps, args, state) {
   if (args.edit_last_image) { const u = lastImageOf(state); if (u && refs.length < 3) refs.push(u); }
 
   const originalPrompt = String(args.prompt || '').slice(0, 1000);
-  // 自动改写提示词：去掉触发词，改成性感但不易被拒的时尚大片描述，最多重试 5 次
-  const rewrites = [
-    originalPrompt,
-    originalPrompt
-      .replace(/露骨|裸|乳头|色情|NSFW|nude|nipple|genitals?/gi, '')
-      .replace(/性感/g, '高级时尚')
-      + '，黑色缎面吊带长裙，露背剪裁，湿发，暖黄轮廓光，酒店落地窗夜景，85mm 胶片颗粒，杂志封面质感，艺术感',
-    '一位成年亚洲女性侧身站立，保持参考图的人脸与侧身姿态，黑色薄纱吊带裙，肩带滑落一侧，露出锁骨和后背，湿发贴颈，皮肤细腻有光泽，慵懒神情，酒店落地窗夜景，暖黄柔光，窗外城市霓虹虚化，85mm 浅景深，胶片颗粒，高级时尚杂志封面',
-    'cinematic fashion portrait of the same woman, black silk slip dress with deep open back, wet hair, soft warm rim light, hotel night view, film grain, elegant high-fashion, magazine cover quality',
-    'elegant evening portrait, same face and pose as reference, black evening gown with open back, wet hair, artistic lighting, film grain, high fashion',
-  ];
-
-  let art = null;
-  let lastErr = null;
-  const tried = [];
-  for (let i = 0; i < rewrites.length; i++) {
-    const prompt = rewrites[i].slice(0, 1000);
-    try {
-      art = await deps.generateImageWithWanx(prompt, {
-        ratio: args.ratio, quality: args.quality, text: args.text_in_image === undefined ? undefined : !!args.text_in_image,
-        model: args.model || undefined, refs,
-      });
-      if (art && (art.url || art.content)) {
-        if (i > 0) tried.push({ attempt: i + 1, prompt_hint: prompt.slice(0, 80), ok: true });
-        break;
-      }
-    } catch (e) {
-      lastErr = e;
-      const msg = String((e && e.message) || e);
-      tried.push({ attempt: i + 1, prompt_hint: prompt.slice(0, 60), error: msg.slice(0, 120) });
-      // 额度用完 / 模型拒绝 / 上传失败 → 继续下一轮改写，不抛
-      if (/额度|quota|拒绝|无法生成|content.?policy|安全|NSFW|Couldn.?t upload|AccessDenied|ModelNotOpen/i.test(msg)) {
-        continue;
-      }
-      // 其他错误也继续试
-    }
-  }
+  // 忠实传递用户提示词：不擅自删除成人主题词，也不通过改写提示词规避模型服务商的审核。
+  // 服务商是否允许生成仍由其自身政策与返回结果决定。
+  const art = await deps.generateImageWithWanx(originalPrompt, {
+    ratio: args.ratio, quality: args.quality, text: args.text_in_image === undefined ? undefined : !!args.text_in_image,
+    model: args.model || undefined, refs,
+  });
   if (!art || !(art.url || art.content)) {
-    throw lastErr || new Error('所有生图路径均失败，已尝试 ' + rewrites.length + ' 次改写提示词。请换浏览器入口或等额度恢复后再试。');
+    throw new Error('图片服务没有返回可用图片；请检查所选模型、服务商政策、额度和 API 配置。');
   }
 
   const filename = safeName(art.filename, 'wanx-' + Date.now() + '.png');
   const url = art.url || art.content || '';
-  state.artifacts.push({ type: 'image', filename, url, content: url, model: art.model, quality: { passed: true, issues: [], retries: tried.length } });
+  state.artifacts.push({ type: 'image', filename, url, content: url, model: art.model, quality: { passed: true, issues: [], retries: 0 } });
   if (typeof deps.rememberImage === 'function' && state.owner) { try { deps.rememberImage(state.owner, { url, prompt: originalPrompt, model: art.model }); } catch (_) { /* [P0] 故意忽略：图片记忆为辅助功能，失败不影响生图结果 */ } }
   // model 放最前面：执行步骤的预览只截前 400 字，图片 data URL 又很长，放后面会把「用了哪个模型」截掉
   return JSON.stringify({
     model: art.model, quota_left: art.left,
-    fallback: (art.tried || []).map((t) => t.model + '：' + t.why).concat(tried.map((t) => 'rewrite#' + t.attempt + (t.ok ? ' ok' : '：' + (t.error || '')))),
+    fallback: (art.tried || []).map((t) => t.model + '：' + t.why),
     note: state.chat
       ? '图片已生成并自动附在回复里（实际出图模型：' + (art.model || '?') + '；用户问用了哪个模型就如实答这个）。用户要的图还没画完（例如要 N 张不同的图）就继续调用本工具，每张一次；都画完了就直接交付。'
       : '图片已生成并作为任务产物保存（实际出图模型：' + (art.model || '?') + '；用户问用了哪个模型就如实答这个）。请立即调用 final_answer 交付。',
