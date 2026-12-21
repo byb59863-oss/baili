@@ -77,3 +77,62 @@ test('decidePlan 是纯函数：重复调用结果一致且不产生副作用', 
   assert.strictEqual(a.plan, true);
   assert.strictEqual(planner.decidePlan('分析线上服务最近一周的错误日志，总结主要原因', [], { now: 100, lastTriggerAt: 90 }).plan, false);
 });
+
+test('计划结构校验拒绝重复 id、悬空依赖、循环和空验收标准', () => {
+  const task = (id, dependsOn, acceptance = '产出可核对结果') => ({ id, desc: 'task ' + id, dependsOn, acceptance });
+  assert.ok(planner.normalizeSubtasks([task(1, []), task(2, [1])]));
+  assert.strictEqual(planner.normalizeSubtasks([task(1, []), task(1, [])]), null);
+  assert.strictEqual(planner.normalizeSubtasks([task(1, [9])]), null);
+  assert.strictEqual(planner.normalizeSubtasks([task(1, [2]), task(2, [1])]), null);
+  assert.strictEqual(planner.normalizeSubtasks([task(1, [], '')]), null);
+  assert.strictEqual(planner.normalizeSubtasks([task(1, [4])], { existingIds: [4] })[0].dependsOn[0], 4);
+});
+
+test('generatePlan 只接受通过依赖图和验收校验的结构', async () => {
+  const call = (content) => planner.generatePlan({
+    prompt: '做一个多步骤任务', tools: [], deps: {}, modelKey: 'test',
+    chatOnce: async () => ({ message: { content: JSON.stringify({ goal: '目标', subtasks: content }) } }),
+  });
+  assert.ok(await call([{ id: 1, desc: '收集数据', dependsOn: [], acceptance: '数据文件存在' }]));
+  assert.strictEqual(await call([{ id: 1, desc: 'A', dependsOn: [2], acceptance: 'A' }, { id: 2, desc: 'B', dependsOn: [1], acceptance: 'B' }]), null);
+});
+
+test('revisePlan 验证候选计划后才原子替换失败步骤', async () => {
+  const plan = {
+    goal: '目标', revisionCount: 0,
+    subtasks: [
+      { id: 1, desc: '已完成', dependsOn: [], acceptance: '有结果', status: 'done' },
+      { id: 2, desc: '失败', dependsOn: [1], acceptance: '有结果', status: 'failed', result: '工具失败' },
+    ],
+  };
+  const invalid = [{ id: 1, desc: '冲突 id', dependsOn: [], acceptance: '已完成' }];
+  const valid = [{ id: 3, desc: '换一条路径', dependsOn: [1], acceptance: '新产物通过校验' }];
+  let response = 0;
+  const run = () => planner.revisePlan(plan, '失败', {
+    deps: {}, modelKey: 'test',
+    chatOnce: async () => ({ message: { content: JSON.stringify({ subtasks: response++ === 0 ? invalid : valid }) } }),
+  });
+  await run();
+  assert.strictEqual(plan.revisionCount, 1);
+  assert.deepStrictEqual(plan.subtasks.map((s) => s.id), [1, 3]);
+  assert.strictEqual(response, 2);
+
+  const unchanged = {
+    goal: '目标', revisionCount: 0,
+    subtasks: [
+      { id: 1, desc: '已完成', dependsOn: [], acceptance: '有结果', status: 'done' },
+      { id: 2, desc: '失败', dependsOn: [1], acceptance: '有结果', status: 'failed', result: '工具失败' },
+    ],
+  };
+  let invalidCalls = 0;
+  await planner.revisePlan(unchanged, '失败', {
+    deps: {}, modelKey: 'test',
+    chatOnce: async () => {
+      invalidCalls++;
+      return { message: { content: JSON.stringify({ subtasks: invalid }) } };
+    },
+  });
+  assert.strictEqual(invalidCalls, 2);
+  assert.strictEqual(unchanged.revisionCount, 0);
+  assert.strictEqual(unchanged.subtasks[1].desc, '失败');
+});

@@ -13,6 +13,7 @@
     "benchmark:browser": "node scripts/benchmark-browser.js",
     "vendor:three": "node scripts/vendor-three.js",
     "eval:3d": "node scripts/eval-3d.js",
+    "eval:intelligence": "node scripts/eval-agent-intelligence.js",
     "check": "node scripts/check-await.js && node scripts/check-empty-catch.js && node scripts/verify.js",
     "build:three": "node scripts/build-three-r187.js",
     "pack:check": "node scripts/pack-check.js",

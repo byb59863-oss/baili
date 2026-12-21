@@ -3793,12 +3793,18 @@ async function handleChatCore(body) {
   let sys = (userPersona + (chitchatOnly ? '' : '\n\n' + fileRules(tag)) + CTL_PROMPT).replace(/^\s+/, '');   // 没有写死的人设了：人设完全来自「控制台 → 人设」；没填就只有文件规则和界面控制说明
   // 动态内容（当前时间/任务清单）不进 system：system 前缀每分钟变一次，DeepSeek 前缀缓存跨消息全 miss（命中/未命中价差 50 倍）。
   // 拼到最后一条 user 消息末尾，变化的只有末尾几百 token。
+  let taskMemory = '';
   let dynTail = `\n\n【当前时间】现在是北京时间 ${new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false, year: 'numeric', month: 'long', day: 'numeric', weekday: 'long', hour: '2-digit', minute: '2-digit' })}。用户问日期、星期、几点、现在是什么时候，就按这个时间回答，不要自己猜或凭记忆编；其他时候不用特意提。`;
+  dynTail += taskMemory;
   if (museFront) { sys += '\n\n' + frontAgent.FRONT_NOTE; dynTail += frontAgent.statusBlock(museList); dynTail += frontAgent.currentSiteBlock(currentSiteOf(sess.sub, allMessages.slice(0, -1))); }
-  // 长期记忆注入：静态段（文件没变逐字稳定，不破前缀缓存）。只给开发者 / 有 Agent 权限的账号，各自隔离；
+  // 长期记忆说明留在静态段，任务相关条目只进动态尾部；只给开发者 / 有 Agent 权限的账号，各自隔离。
   // 任务拆步骤（__noTools）不带，免得污染结构化输出。普通注册用户不注入、也看不到主人的记忆。
   if (sess && !body.__noTools && (access.developer || (access.permissions && access.permissions.agent))) {
-    try { sys += longmem.promptBlock(String(sess.sub), !!access.developer); } catch (e) { console.warn('[longmem] 记忆注入失败（不影响聊天）：' + errMsg(e).slice(0, 100)); }
+    try {
+      sys += longmem.promptBlock(String(sess.sub), !!access.developer);
+      const lastUser = [...allMessages].reverse().find((m) => m.role === 'user');
+      taskMemory = longmem.recallBlock(String(sess.sub), String((lastUser && lastUser.content) || ''), { developer: !!access.developer });
+    } catch (e) { console.warn('[longmem] 记忆注入失败（不影响聊天）：' + errMsg(e).slice(0, 100)); }
   }
   if (sess && smsplugin.has(String(sess.sub))) {
     const _devs = smsplugin.view(String(sess.sub)).filter((d) => d.connected);

@@ -47,6 +47,45 @@ const LRUMap = require('../core/lru-map');
 const _lastTriggerBySession = new LRUMap({ maxSize: 2000, ttlMs: 60 * 60 * 1000 });
 const toIds = (list) => (Array.isArray(list) ? list.map(Number).filter((n) => Number.isInteger(n) && n > 0) : []);
 
+function normalizeSubtasks(items, opts) {
+  const o = opts || {};
+  const existingIds = new Set(toIds(o.existingIds));
+  if (!Array.isArray(items) || !items.length || items.length > CONFIG.maxSubtasks) return null;
+  const subtasks = [];
+  const ids = new Set(existingIds);
+  for (let i = 0; i < items.length; i++) {
+    const source = items[i];
+    if (!source || typeof source !== 'object' || Array.isArray(source)) return null;
+    const id = Number(source.id) || i + 1;
+    const desc = String(source.desc || '').trim().slice(0, 300);
+    const acceptance = String(source.acceptance || '').trim().slice(0, 200);
+    if (!Number.isInteger(id) || id < 1 || ids.has(id) || !desc || !acceptance) return null;
+    ids.add(id);
+    const rawDeps = source.dependsOn == null ? [] : source.dependsOn;
+    if (!Array.isArray(rawDeps)) return null;
+    const dependsOn = rawDeps.map(Number);
+    if (dependsOn.some((dep) => !Number.isInteger(dep) || dep < 1) || new Set(dependsOn).size !== dependsOn.length || dependsOn.includes(id)) return null;
+    subtasks.push({ id, desc, dependsOn, acceptance, status: 'pending', result: '', retries: 0 });
+  }
+  const knownIds = new Set([...existingIds, ...subtasks.map((s) => s.id)]);
+  if (subtasks.some((s) => s.dependsOn.some((id) => !knownIds.has(id)))) return null;
+  const byId = new Map(subtasks.map((s) => [s.id, s]));
+  const visiting = new Set();
+  const visited = new Set();
+  const hasCycle = (id) => {
+    if (visiting.has(id)) return true;
+    if (visited.has(id)) return false;
+    visiting.add(id);
+    const st = byId.get(id);
+    if (st && st.dependsOn.some((dep) => byId.has(dep) && hasCycle(dep))) return true;
+    visiting.delete(id);
+    visited.add(id);
+    return false;
+  };
+  if (subtasks.some((s) => hasCycle(s.id))) return null;
+  return subtasks;
+}
+
 function _sessionKeyOf(ctx) {
   const k = ctx && (ctx.sessionKey || ctx.taskId);
   return k ? String(k) : '';
@@ -181,7 +220,9 @@ function buildPlanningPrompt(ctx) {
 2. dependsOn 写依赖的子任务 id 数组，无依赖写空数组
 3. strategy 选择：能一步完成=direct；需要多步=multi_step；缺工具=forge_needed；主要靠浏览器=browser_heavy
 4. 如果任务很简单（一问一答），subtasks 只写一个即可
-5. 不要包含"告诉用户结果"这种交付步骤，那是自动的`;
+5. 不要包含"告诉用户结果"这种交付步骤，那是自动的
+6. 每个 id 唯一；依赖必须指向本计划中的其他 id，不能自依赖或形成循环
+7. 验收标准要可观察、可验证，不能只写"完成即可"`;
 
   const user = `用户任务：${String(ctx.prompt || '').slice(0, 2000)}
 可用工具：${toolNames.join('、') || '无'}
@@ -213,7 +254,8 @@ async function generatePlan(ctx) {
 
     // 解析 JSON
     const parsed = _parsePlanJson(planText);
-    if (!parsed || !parsed.subtasks || !parsed.subtasks.length) {
+    const subtasks = parsed && normalizeSubtasks(parsed.subtasks);
+    if (!parsed || !subtasks) {
       console.warn('[planner] 计划解析失败，回退到直接执行');
       return null;
     }
@@ -223,15 +265,7 @@ async function generatePlan(ctx) {
       id: 'plan_' + Date.now().toString(36),
       goal: String(parsed.goal || ctx.prompt || '').slice(0, 500),
       strategy: ['direct', 'multi_step', 'forge_needed', 'browser_heavy'].includes(parsed.strategy) ? parsed.strategy : 'multi_step',
-      subtasks: parsed.subtasks.slice(0, CONFIG.maxSubtasks).map((s, i) => ({
-        id: Number(s.id) || (i + 1),
-        desc: String(s.desc || '').slice(0, 300),
-        dependsOn: toIds(s.dependsOn),
-        acceptance: String(s.acceptance || '完成即可').slice(0, 200),
-        status: 'pending',
-        result: '',
-        retries: 0,
-      })),
+      subtasks,
       estimatedSteps: Math.min(50, Math.max(1, Number(parsed.estimatedSteps) || parsed.subtasks.length * 3)),
       revisionCount: 0,
       createdAt: new Date().toISOString(),
@@ -322,29 +356,27 @@ async function revisePlan(plan, reason, ctx) {
 已完成：${plan.subtasks.filter(s => s.status === 'done').map(s => s.desc).join('；') || '无'}
 失败：${plan.subtasks.filter(s => s.status === 'failed').map(s => `${s.desc}(原因:${s.result})`).join('；') || '无'}
 
-输出修订后的剩余子任务 JSON 数组（同原格式），只包含需要重新执行的子任务：`;
+输出 JSON 对象 {"subtasks":[...]}，只包含需要重新执行的子任务。
+id 必须唯一且不得与已完成任务冲突；依赖只能指向已完成任务或本次新任务，必须无循环。
+每项都要有明确、可观察的验收标准；不要原样重试失败步骤：`;
 
   try {
     const messages = [
       { role: 'system', content: sys },
       { role: 'user', content: '请修订计划：' },
     ];
-    const r = await ctx.chatOnce(ctx.deps, ctx.modelKey, messages, undefined, 'high', 1500);
-    const text = String((r.message && r.message.content) || '');
-    const parsed = _parsePlanJson(text);
-
-    if (parsed && Array.isArray(parsed.subtasks) && parsed.subtasks.length) {
-      // 替换剩余的 pending/failed 子任务
-      const keepDone = plan.subtasks.filter(s => s.status === 'done' || s.status === 'skipped');
-      const newSubtasks = parsed.subtasks.slice(0, CONFIG.maxSubtasks).map((s, i) => ({
-        id: Number(s.id) || (keepDone.length + i + 1),
-        desc: String(s.desc || '').slice(0, 300),
-        dependsOn: toIds(s.dependsOn),
-        acceptance: String(s.acceptance || '完成即可').slice(0, 200),
-        status: 'pending',
-        result: '',
-        retries: 0,
-      }));
+    if (typeof ctx.chatOnce !== 'function' || !ctx.deps) return plan;
+    const keepDone = plan.subtasks.filter(s => s.status === 'done' || s.status === 'skipped');
+    let newSubtasks = null;
+    for (let attempt = 0; attempt < 2 && !newSubtasks; attempt++) {
+      const r = await ctx.chatOnce(ctx.deps, ctx.modelKey, messages, undefined, attempt ? 'medium' : 'high', 1500);
+      const parsed = _parsePlanJson(String((r.message && r.message.content) || ''));
+      newSubtasks = parsed && normalizeSubtasks(parsed.subtasks, { existingIds: keepDone.map((s) => s.id) });
+      if (!newSubtasks && attempt === 0) {
+        messages.push({ role: 'user', content: '候选计划未通过结构校验（id/依赖/循环/验收标准）。请换一种方案，输出完整 JSON 对象 {"subtasks":[...]}；不要重复原失败步骤。' });
+      }
+    }
+    if (newSubtasks) {
       plan.subtasks = keepDone.concat(newSubtasks);
       plan.revisionCount++;
       plan.updatedAt = new Date().toISOString();
@@ -371,7 +403,7 @@ function formatForPrompt(plan) {
     const deps = st.dependsOn.length ? ` (依赖:${st.dependsOn.join(',')})` : '';
     lines.push(`${icon} ${st.id}. ${st.desc}${deps} [验收:${st.acceptance}]`);
   });
-  lines.push('请按顺序执行子任务，每完成一个就对照验收标准检查。如果某步失败，尝试换方法而非原样重试。');
+  lines.push('按依赖关系安排子任务；每完成一个就对照验收标准核验。失败后分析原因，改用不同工具或路径，不要原样重复。');
   return lines.join('\n');
 }
 
@@ -440,6 +472,7 @@ module.exports = {
   shouldPlan,
   decidePlan,
   resetRateLimit,
+  normalizeSubtasks,
   generatePlan,
   getParallelSubtasks,
   updatePlan,

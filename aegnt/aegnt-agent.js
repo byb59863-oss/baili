@@ -4636,7 +4636,8 @@ ${browserSt.installed && state.owner ? '【通用登录态处理链】首次打�
       state._plan = initPlan;
       state._planFails = 0;
       messages.push({ role: 'user', content: require('./adaptive-planner').formatForPrompt(initPlan) });
-      emit('note', { text: '[planner] 已生成 ' + initPlan.subtasks.length + ' 个子任务的执行计划' });
+      const visibleSteps = initPlan.subtasks.slice(0, 4).map((st) => st.id + '. ' + st.desc);
+      emit('note', { text: '[planner] 已生成 ' + initPlan.subtasks.length + ' 步计划（约 ' + initPlan.estimatedSteps + ' 次工具步骤）：' + visibleSteps.join('；') + (initPlan.subtasks.length > visibleSteps.length ? '；其余步骤见计划' : '') });
     } catch (_) { /* [P0] 故意忽略：计划注入失败不影响主流程 */ }
   }
 
