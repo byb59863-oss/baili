@@ -56,13 +56,14 @@ function isAskingBack(text) {
 function isConfirming(text) {
   if (!isAskingBack(text)) return false;
   const last = String(text || '').replace(/【[^】]*】/g, '').split(/[。！!\n]/).filter((x) => x.trim()).pop() || '';
-  return /(你确定|确定吗|确认(一下|下)?|对吗|对不对|是吗|要不要|行吗|行不行|可以吗|好吗|是不是|还是|真的要|真要)/.test(last);
+  return /(你确定|确定吗|确认(一下|下)?|对吗|对不对|是吗|要不要|要我.{0,8}(?:去|做|开始|执行)|需要我.{0,8}(?:去|做|开始|执行)|行吗|行不行|可以吗|好吗|是不是|还是|真的要|真要)/.test(last);
 }
 
 /** 「后台任务」清单：编号 → 任务 id 的对应关系由调用方保存（list 的下标 + 1 就是编号） */
 function statusBlock(list) {
-  if (!Array.isArray(list) || !list.length) return '\n\n【后台任务（用户看不到这段）】现在没有后台任务。';
-  const lines = list.slice(0, 8).map((t, i) => {
+  const visible = Array.isArray(list) ? list.filter((t) => t && !t.internal && !t.isInternal) : [];
+  if (!visible.length) return '\n\n【后台任务（用户看不到这段）】现在没有后台任务。';
+  const lines = visible.slice(0, 8).map((t, i) => {
     const prog = t.total ? '第 ' + Math.min((t.done || 0) + 1, t.total) + '/' + t.total + ' 步' : '';
     const dur = t.sec ? '已跑 ' + (t.sec < 60 ? t.sec + ' 秒' : Math.round(t.sec / 60) + ' 分钟') : '';
     const memo = t.memo ? '最新：' + clip(t.memo, 90) : '';
@@ -256,6 +257,33 @@ function resolveSiteName(name) {
   if (/^[a-z][a-z0-9-]{1,29}$/i.test(n)) return { url: 'https://' + n.toLowerCase() + '.com/', name: n, via: 'guess', fallbackUrl: search };
   return { url: search, name: n, via: 'search' };
 }
+/** 复合指令的站点解析：只识别现有站点注册表或明确域名，不把「打开站点 + 页面动作」误判成纯打开。
+ * 先由本轮统一打开站点，再把完整用户指令派给任务执行员。 */
+function compositeOpenIntent(userText) {
+  const t = stripEmo(userText).replace(/\s+/g, ' ').trim();
+  const head = t.match(/^(?:(?:请|麻烦)\s*)?(?:(?:帮我|替我)\s*)?(?:先\s*)?(?:打开|访问|进入|去|开)\s*/i);
+  if (!head) return null;
+  const rest = t.slice(head[0].length).trimStart();
+  const aliases = Object.keys(SITE_MAP).sort((a, b) => b.length - a.length);
+  const alias = aliases.find((name) => {
+    if (rest.slice(0, name.length).toLowerCase() !== name.toLowerCase()) return false;
+    // ASCII 别名必须在单词边界结束；否则「打开 xxxxx」会被短别名 x 抢先命中。
+    if (/^[a-z0-9-]+$/i.test(name) && /[a-z0-9.-]/i.test(rest.charAt(name.length))) return false;
+    return true;
+  });
+  let name = '', tail = '';
+  if (alias) { name = alias; tail = rest.slice(alias.length); }
+  else {
+    const dm = rest.match(/^([a-z0-9.-]+\.[a-z]{2,})/i);
+    if (!dm) return null;
+    name = dm[1]; tail = rest.slice(dm[0].length);
+  }
+  if (!tail.trim()) return null; // 纯打开交给 directIntent 的确定性快速路径
+  const resolved = resolveSiteName(name);
+  if (!resolved || (resolved.via !== 'registry' && resolved.via !== 'domain')) return null;
+  return { kind: 'open_site', name, url: resolved.url, target_url: resolved.url, via: resolved.via, composite: true };
+}
+
 function directIntent(userText, history) {
   const t = stripEmo(userText).replace(/\s+/g, ' ').trim();
   if (!t || t.length > 300) return null;
@@ -329,12 +357,16 @@ function directIntent(userText, history) {
 
 function inferActionPrompt(userText) {
   const ask = String(userText || '').replace(/^【情绪[:：][^】]*】\s*/, '').replace(/\s+/g, ' ').trim();
-  if (ask.length < 4 || ask.length > 1500 || /[?？]\s*$/.test(ask)) return '';
-  if (QUESTION_OR_HOW.test(ask) || NEGATED_ACTION.test(ask)) return '';
+  if (ask.length < 4 || ask.length > 1500) return '';
+  const unwrapped = ask.replace(POLITE_PREFIX, '');
+  const imperative = DIRECT_ACTION_START.test(unwrapped) || DIRECT_ACTION_ANY.test(ask);
+  if (NEGATED_ACTION.test(ask)) return '';
+  if (/^(?:你|您)?(?:可以|能|会|能不能|可不可以)?帮我(?:做|干|办)什么[?？]?$/.test(ask)) return '';   // 问能力范围，不是祈使指令
+  // 问句只在整句是询问时阻止派发；先给出明确祈使动作、再询问页面能否完成，是一个复合执行请求。
+  if (!imperative && (/[?？]\s*$/.test(ask) || QUESTION_OR_HOW.test(ask))) return '';
   if (TEXT_ONLY_RE.test(ask) && !TOOL_NEED_RE.test(ask)) return '';   // 纯文字活：对话员当场答，不派任务
   if (/(进度|百分之|做(完|好)了(没|吗)|完成.{0,6}(多少|了没|了吗)|还要多久|到哪(一步)?了)/.test(ask)) return '';
-  const unwrapped = ask.replace(POLITE_PREFIX, '');
-  if (!DIRECT_ACTION_START.test(unwrapped) && !DIRECT_ACTION_ANY.test(ask)) return '';
+  if (!imperative) return '';
   if (/^(?:我要|我想|我希望你)/.test(ask) && !DIRECT_ACTION_ANY.test(ask)) return '';
   return ask;
 }
@@ -518,7 +550,8 @@ function reconcileAction(ex, ctx) {
   const act = ex.action && ex.action.type !== 'invalid' ? ex.action : null, type = act ? act.type : '';
   const executed = o.executed != null ? o.executed : ex.spawn.length + (ex.amend || []).length + ex.stop.length + ex.resume.length + ex.approve.length + (ex.openSite ? 1 : 0);
   const rs = pickResumeTarget(list, o.conv, o), say = String(ex.text || '').trim();
-  const legacyPromise = !ex.asking && isCommitPromise(say);   // 旧短语正则：只当「模型没按协议写字段」时的兜底信号
+  const currentCommand = !!inferActionPrompt(o.userText);
+  const legacyPromise = isCommitPromise(say) && (!isConfirming(say) || currentCommand);   // 当前用户已给明确祈使指令时，回复末尾无关反问不能吞掉这条指令
   // repair 可用且还没补过时，先让模型按语义补动作，不许同时预填兜底恢复——
   // 否则 repair 还没说话，代码已经抓了个旧任务（2026-12-21 事故）。补完/补失败后
   // 调用方以 repaired:true 重新对账，那时才许走相关性过滤后的状态兜底。
@@ -543,7 +576,7 @@ function reconcileAction(ex, ctx) {
     wantRepair('dispatch-without-spawn'); useResume(plan.reason);
     return plan;
   }
-  if ((!act || type === 'none') && executed === 0 && !ex.asking && say && (legacyPromise || rs.task)) {   // 字段缺失 / 写 none，但什么都没执行：有答应的迹象或有可继续的任务才值得核对
+  if ((!act || type === 'none') && executed === 0 && say && (legacyPromise || rs.task) && !(isAskingBack(say) && !isCommitPromise(say) && !currentCommand)) {   // 纯反问等用户拍板，不核对不恢复   // 字段缺失 / 写 none，但什么都没执行：有答应的迹象或有可继续的任务才值得核对
     wantRepair(act ? 'none-with-pending' : (ex.action ? 'invalid-action' : 'missing-action'));
     if (legacyPromise) useResume(plan.reason);
   }
@@ -622,14 +655,19 @@ function withContext(prompt, messages) {
  *  这种情况按用户原话补派一件，免得用户等不到结果。回复是在提问 / 反问（以问号结尾）、或这轮已经有任何指令时不补。
  *  返回要补派的任务说明，不需要补就返回空串。 */
 const COMMIT_RE = /(我去|我这就|这就去|马上去|马上(?:发|做|查|弄|处理|去)|这就(?:发|做|查|弄|处理)|现在就(?:发|做|查|弄)|让后台|去帮你|去给你|帮你(翻|找|弄|做|查|发|清|删|抓|挑|整理|下载)|我(来|会)(弄|做|发|找|翻|清|删|抓|挑)|发你|发给你|给你(找|发|弄|翻|抓)|我.{0,24}(?:从.{0,24})?(?:随机|挑|抽|选|找|取|发送|发|下载|上传|整理|处理|生成|制作|创建|删除|修改|保存|导出).{0,24}(?:给你|发你|出来|一下|一个|一张|一段|一份)?|我(?:就|这就|马上|现在就)?(?:用|使用|去|来|会|要去|打算去)[^。！？\n]{0,30}(?:发|打开|查|搜|做|写|下载|整理|处理|生成|制作|创建|删除|修改|保存|导出|发送)|(?:发完|做好|弄好|查完|处理完|完成后)[^。！？\n]{0,12}(?:跟你说|告诉你|发你|给你)|(?:在做了|开始做了|已经开始|正在(?:做|处理|查|弄|发)|好了(?:就)?(?:发你|告诉你|跟你说)))/;
-function isCommitPromise(text) { const t = String(text || '').trim(); return!!t && COMMIT_RE.test(t) &&!/[?？]\s*$/.test(t);}
+function isCommitPromise(text) {
+  const t = String(text || '').trim(); if (!t) return false;
+  // 只看陈述句：整句是反问（要我去做吗？）不是承诺；承诺后尾随无关反问，承诺仍成立。
+  const stated = t.split(/(?<=[。！!\n])/).filter((x) => x.trim() && !/[?？]\s*$/.test(x.trim())).join('');
+  return !!stated && COMMIT_RE.test(stated);
+}
 function missedSpawn(ex, replyText, userText) {
   if (!ex || ex.spawn.length || (ex.amend && ex.amend.length) || ex.stop.length || ex.resume.length || ex.approve.length) return '';
   const say = String(replyText || '').trim(), ask = String(userText || '').replace(/^【情绪[:：][^】]*】\s*/, '').trim();
   // 「记住一下：…」是陈述事实让对话员记下，走记忆/上下文，不派成文件任务
   // （实测被派成任务去写「关于我.md」，半分钟后回执乱贴到别的回复下面）。
   if (/^(?:请)?(?:帮我)?(?:记住|记一下|记下|记着|备忘)/.test(ask) && !TOOL_NEED_RE.test(ask)) return '';
-  if (!say || !COMMIT_RE.test(say) || /[?？]\s*$/.test(say)) return '';
+  if (!say || !COMMIT_RE.test(say) || (isConfirming(say) && !(inferActionPrompt(ask) && isCommitPromise(say)))) return '';   // 纯反问无陈述承诺不补派；承诺+尾部反问才不吞当前指令
   if (isPureChatText(ask)) return '';   // 纯文字活/闲聊：对话员嘴上答应「我去写」也不补派，当场答就是交付
   if (ask.length < 4 || ask.length > 1500) return '';
   // 含糊短指令不补派：对象/目标不清的任务只会空转烧钱（「打开Claude」一例烧 15.6 万 token）
@@ -646,7 +684,7 @@ const AFFIRM_RE = /^(?:确定|确认|好的?|行|可以|对|没错|嗯+|是的?|
 function confirmedPrompt(ex, replyText, messages) {
   if (!ex || ex.spawn.length || (ex.amend && ex.amend.length) || ex.stop.length || ex.resume.length || ex.approve.length) return '';
   const say = String(replyText || '').trim();
-  if (!say || !COMMIT_RE.test(say) || /[?？]\s*$/.test(say)) return '';
+  if (!say || !COMMIT_RE.test(say)) return '';
   const strip = (m) => String((m && m.content) || '').replace(/^【情绪[:：][^】]*】\s*/, '').trim();
   const arr = (Array.isArray(messages) ? messages : []).filter((m) => m && strip(m));
   const n = arr.length;
@@ -783,5 +821,5 @@ function siteUrlOf(text) {
   }
   return '';
 }
-module.exports = { sanitizeTargetUrl, isCommitPromise, siteUrlOf, explicitSiteIn, currentSiteFromHistory, resolvePageAction, pageActionPrompt, currentSiteBlock, fixSpawnContext, siteNameOfUrl, directIntent, resolveSiteName, isPureChatText, anchorSpawns, sanitizeAck, gateSpawns, similarity, isConfirmOnly, userAsksToConfirmFirst, confirmedPrompt, stripMidEmotion, isAskingBack, isConfirming, missedSpawn, inferActionPrompt, findActiveDuplicate, looksLikeCorrection, pickAmendTarget, isClarificationQuestion, clarificationReply, pickConversationTarget, splitTitle, FRONT_NOTE, MAX_SPAWN, statusBlock, extract, withContext, fallbackSay, plainNotice, STATUS_TEXT };
+module.exports = { sanitizeTargetUrl, isCommitPromise, siteUrlOf, explicitSiteIn, currentSiteFromHistory, resolvePageAction, pageActionPrompt, currentSiteBlock, fixSpawnContext, siteNameOfUrl, directIntent, compositeOpenIntent, resolveSiteName, isPureChatText, anchorSpawns, sanitizeAck, gateSpawns, similarity, isConfirmOnly, userAsksToConfirmFirst, confirmedPrompt, stripMidEmotion, isAskingBack, isConfirming, missedSpawn, inferActionPrompt, findActiveDuplicate, looksLikeCorrection, pickAmendTarget, isClarificationQuestion, clarificationReply, pickConversationTarget, splitTitle, FRONT_NOTE, MAX_SPAWN, statusBlock, extract, withContext, fallbackSay, plainNotice, STATUS_TEXT };
 Object.assign(module.exports, { reconcileAction, pickResumeTarget, buildRepairRequest, mergeRepair, truthfulNote, recentSensitiveUserText, isResumable, isFallbackResumable, historyForModel, isTaskReport, RESUMABLE, ACTION_TYPES, ACTION_NOTE });

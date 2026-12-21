@@ -687,7 +687,7 @@ function createEngine({ store, runModel, now = Date.now, maxRunning = 3, perUser
         // 就再下载一遍（同一 APK 下三遍）。把成功动作（工具+参数+结果）明确写进提示，成功过的绝不重做。
         const doneActs = actions.filter((a) => a && a.tool && a.ok === true);
         const doneNote = doneActs.length ? '\n\n【已经成功做过的操作（不要重做）】\n' + doneActs.slice(-15).map((a) => '- ' + a.tool + ' ' + clip(a.args, 220) + (a.out ? ' → ' + clip(a.out, 160) : '')).join('\n') + '\n上面已成功的下载/发送/保存不要再做一遍；如果完成判据已经满足，直接回【步骤完成】，不要找别的事做。' : '';
-        const out = await call(task, ctl, { stepIdx: cur.idx, actions, prompt: (steps.length <= 1) ? (task.prompt + (task.goal ? '\n\n【完成判据】' + task.goal : '') + doneNote + (cur.result ? '\n\n【这一步上次的结果】' + clip(cur.result, 1200) + '\n先核对实际状态，已经成功做完的不要重做；确认已完成就直接回完成标记。' : '') + '\n\n' + MARKER_HINT) : stepPrompt(task, steps, cur, files, allowHandoff, !!isDeveloper(task), true) });
+        const out = await call(task, ctl, { stepIdx: cur.idx, actions, prompt: (steps.length <= 1) ? (task.prompt + (allowHandoff ? '' : '\n\n【浏览器接管】此任务没有浏览器接管入口，不要调用 handoff。若必须由用户本人完成验证码、扫码或本人支付确认，回【需要确认：需要用户本人做什么】停靠等答复。') + (task.goal ? '\n\n【完成判据】' + task.goal : '') + doneNote + (cur.result ? '\n\n【这一步上次的结果】' + clip(cur.result, 1200) + '\n先核对实际状态，已经成功做完的不要重做；确认已完成就直接回完成标记。' : '') + '\n\n' + MARKER_HINT) : stepPrompt(task, steps, cur, files, allowHandoff, !!isDeveloper(task), true) });
         rateStreak.delete(id);   // 这次模型调用成功了：限流计数清零
         if (ctl.stop) return;   // 暂停 / 停机：这一步保留为未完成，动作记录已经在库里
         for (const f of (out.files || [])) if (f && f.name && typeof f.content === 'string' && f.content.length < 4000000) {
@@ -852,7 +852,7 @@ function createEngine({ store, runModel, now = Date.now, maxRunning = 3, perUser
     if (again && again.promise) again.promise.catch(() => {}).then(() => store.remove(id)).catch((e) => log('[task] 扫尾删除失败：' + e.message));
   }
   const stopRunner = (id) => { const r = runners.get(id); if (!r) return; stopCtl(r, new Error('用户停止任务'));  const l = lives.get(id); if (l && r.handoff) { try { releaseLive(l.sid); } catch (_) { /* 窗口已经没了 */ } } };
-  async function owned(sub, id) { const t = await store.get(String(id)); if (!t || t.user_sub !== sub) throw fail(404, '任务不存在'); return t; }
+  async function owned(sub, id) { const t = await store.get(String(id)); if (!t || t.user_sub !== sub || Number(t.internal)) throw fail(404, '任务不存在'); return t; }
 
   return {
     async create(sub, input, session, host) {
@@ -883,13 +883,13 @@ function createEngine({ store, runModel, now = Date.now, maxRunning = 3, perUser
       if (CORE_REDACT.redact(prompt) !== prompt) volatilePrompts.set(id, prompt);   // 原文只留内存供本次执行，落库打码
       await store.insert({ id, user_sub: sub, title: input.title ? clip(CORE_REDACT.redact(String(input.title)).replace(/\s+/g, ' '), 20) : shortTitle(prompt), prompt: CORE_REDACT.redact(prompt), type, goal: CORE_REDACT.redact(goal), schedule,
         status: schedule ? 'waiting' : 'queued', memo: schedule ? '等到时间开始' : '排队中', ask_before: 0, auto_resume: input.autoResume === false ? 0 : 1,
-        model: String(input.model || '').slice(0, 100), conv: String(input.conv || '').slice(0, 64), session, host: String(host || '').slice(0, 190), next_run_at: schedule ? nextRun(schedule, at) : 0, created_at: at, updated_at: at });
+        model: String(input.model || '').slice(0, 100), conv: String(input.conv || '').slice(0, 64), internal: input.internal === true ? 1 : 0, session, host: String(host || '').slice(0, 190), next_run_at: schedule ? nextRun(schedule, at) : 0, created_at: at, updated_at: at });
       await store.log(id, '任务已创建');
       kick();
       return id;
     },
     async list(sub) {
-      const tasks = await store.listByUser(sub), byTask = new Map();
+      const tasks = await store.listVisibleByUser(sub), byTask = new Map();
       for (const s of await store.stepSummary(tasks.map((t) => t.id))) { if (!byTask.has(s.task_id)) byTask.set(s.task_id, []); byTask.get(s.task_id).push(s); }
       return tasks.map((t) => view(t, byTask.get(t.id) || [], extra(t)));
     },
@@ -1001,8 +1001,8 @@ function createEngine({ store, runModel, now = Date.now, maxRunning = 3, perUser
       return { active: act.filter((t) => !pend.some((p) => p.id === t.id)).map(slim), notices, tps: speedOf(sub) };
     },
     /** 前台对话员的「后台任务」清单：还在动的 + 最近 30 分钟内有动静的 */
-    async chatBrief(sub) {
-      const rows = await store.chatRecent(sub, now() - 2 * 3600000), byTask = new Map();
+    async chatBrief(sub, conv) {
+      const rows = await store.chatRecent(sub, now() - 2 * 3600000, conv), byTask = new Map();
       for (const x of await store.stepSummary(rows.map((t) => t.id))) { if (!byTask.has(x.task_id)) byTask.set(x.task_id, []); byTask.get(x.task_id).push(x); }
       return rows.map((t) => {
         const v = view(t, byTask.get(t.id) || [], extra(t));
@@ -1011,7 +1011,22 @@ function createEngine({ store, runModel, now = Date.now, maxRunning = 3, perUser
         return { id: v.id, conv: v.conv, title: v.title, status: v.status, memo: v.memo, done: v.done, total: v.total, sec: v.sec, createdAt: v.createdAt, updatedAt: v.updatedAt, notifiedAt: Number(t.notified_at) || 0, siteHost: um ? um[1].toLowerCase().replace(/^www\./, '') : '', resumable: RESUMABLE.includes(t.status), needsSecret: RESUMABLE.includes(t.status) && secretMissing(t) };
       });
     },
-    async markNotified(sub, ids) { const mine = []; for (const id of ids.slice(0, 20)) { const t = await store.get(String(id)); if (t && t.user_sub === sub) mine.push(t.id); } await store.markNotified(sub, mine); return mine; },
+    /** 只读取用户拥有的、非内部任务的真实浏览器动作；memo / deliver 摘要不构成页面证据。 */
+    async resultEvidence(sub, ids) {
+      const ownedIds = [];
+      for (const id of [...new Set((Array.isArray(ids) ? ids : []).map((x) => String(x || '')).filter((x) => /^[a-f0-9]{24}$/.test(x)))].slice(-60)) {
+        const t = await store.get(id);
+        if (t && String(t.user_sub) === String(sub) && !Number(t.internal)) ownedIds.push(id);
+      }
+      const rows = await store.stepActions(ownedIds), actions = [];
+      for (const row of rows) {
+        let list = []; try { list = JSON.parse(row.actions || '[]'); } catch (_) { list = []; }
+        if (!Array.isArray(list)) continue;
+        for (const a of list) if (a && a.tool === 'browser') actions.push(a);
+      }
+      return actions;
+    },
+    async markNotified(sub, ids) { const mine = []; for (const id of ids.slice(0, 20)) { const t = await store.get(String(id)); if (t && t.user_sub === sub && !Number(t.internal)) mine.push(t.id); } await store.markNotified(sub, mine); return mine; },
     /** 任务页每 1~2 秒来取一次：只有用量，数据来自刚落库的值 + 还没落库的那几秒 */
     async pulse(sub) { return (await store.usageByUser(sub)).map((t) => { const e = extra(t); return { id: t.id, status: t.status, sec: Number(t.sec) + e.secExtra, tin: Number(t.tin), tout: Number(t.tout) + e.liveTok, ticking: e.ticking, handoff: e.handoff }; }); },
     async file(sub, id, name) { const t = await owned(sub, id); const f = await store.file(t.id, String(name)); if (!f) throw fail(404, '文件不存在'); return f; },
@@ -1140,7 +1155,7 @@ function view(t, steps, ex) {
 }
 
 /** HTTP 接口：/api/tasks/*。只认登录用户，只能碰自己的任务 */
-function createRoute({ engine, getSession, readBody, sessionJson, report }) {
+function createRoute({ engine, getSession, readBody, sessionJson, report, signHtml }) {
   return async function handle(req, res) {
     const send = (code, o) => { res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(o)); };
     try {
@@ -1164,7 +1179,9 @@ function createRoute({ engine, getSession, readBody, sessionJson, report }) {
         const f = await engine.file(sub, q.get('id'), q.get('name'));
         if (q.get('view') === '1' && /\.html?$/i.test(String(f.name))) {   // 对话里的网页预览：内联显示，沙箱 + 只允许内联脚本 / 样式 / data 资源（单文件网页不需要别的）
           res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:" });
-          return res.end(require('../files/pinch-inject').injectPinch(Buffer.isBuffer(f.content) ? f.content.toString('utf8') : f.content));   // 卡片里可双指缩放
+          let html = Buffer.isBuffer(f.content) ? f.content.toString('utf8') : String(f.content || '');
+          if (typeof signHtml === 'function') html = signHtml(html, sub);
+          return res.end(require('../files/pinch-inject').injectPinch(html));   // 卡片里可双指缩放
         }
         res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': "attachment; filename*=UTF-8''" + encodeURIComponent(f.name), 'X-Content-Type-Options': 'nosniff' });   // 只下载，不在本站打开
         return res.end(f.content);
@@ -1173,7 +1190,7 @@ function createRoute({ engine, getSession, readBody, sessionJson, report }) {
         if (!/^application\/json/i.test(String(req.headers['content-type'] || ''))) throw fail(415, '请求格式不对');   // 挡住跨站表单提交
         const b = await readBody(req, 64 * 1024), session = sessionJson(sess), host = req.headers.host;
         if (act === 'notified') return send(200, { ids: await engine.markNotified(sub, Array.isArray(b.ids) ? b.ids.map(String) : []) });
-        if (act === 'create') return send(200, { id: await engine.create(sub, b, session, host) });
+        if (act === 'create') return send(200, { id: await engine.create(sub, Object.assign({}, b, { internal: false }), session, host) });
         if (act === 'action') {
           const ids = Array.isArray(b.ids) ? b.ids.slice(0, 100) : [];
           const doneIds = [], failed = [];   // 逐个执行、逐个报告：以前遇到一个无权限的 id 就中途抛错，前面的已生效而前端不知道（审计 REL-03）

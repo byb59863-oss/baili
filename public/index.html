@@ -1767,7 +1767,7 @@ ui.search = false;
 function saveUI() { try { localStorage.setItem(UI_STORE, JSON.stringify(ui)); } catch (e) {} }
 // ---- 音色（通义 TTS）：id 要和 server 的 voice 参数一致；加音色就在这里加一行 ----
 const VOICES = [
-  { id: 'qwen:your-cloned-voice-id',   engine: 'qwen', voice: 'your-cloned-voice-id',   name: '白清岚',   desc: '默认音色' },
+  { id: 'qwen:YOUR_VOICE_ID',   engine: 'qwen', voice: 'YOUR_VOICE_ID',   name: '白清岚',   desc: '默认音色' },
   { id: 'qwen:anyuqing_v3.1',     engine: 'qwen', voice: 'anyuqing_v3.1',     name: '安语晴',   desc: '甜妹音' },
   { id: 'qwen:longanlingxi_v3.1', engine: 'qwen', voice: 'longanlingxi_v3.1', name: '龙安灵希', desc: '可爱甜美音' },
   { id: 'qwen:anruorou_v3.1',     engine: 'qwen', voice: 'anruorou_v3.1',     name: '安若柔',   desc: '气声音' },
@@ -2347,12 +2347,15 @@ async function signMediaInHtml(html) {
   if (!names.length && !wjIds.length) return h;
   try {
     const r = await postJSON('/api/media-sign', { names, wjIds });
-    return h.replace(/\/media-files\/([a-f0-9]{24}\.mp4)(\?[^\s"'<>]*)?/g, (m, n, qs) => (stale(qs) && r.sigs && r.sigs[n] ? '/media-files/' + n + r.sigs[n] : m))
+    return h.replace(/\/media-files\/([a-f0-9]{24}\.mp4)(\?[^\s"'<>]*)?/g, (m, n, qs) => {
+        if (!stale(qs) || !r.sigs || !r.sigs[n]) return m;
+        const keep = (qs || '').replace(/^\?/, '').split('&').filter(Boolean).filter(function (part) { return !/^(?:e|s)=/i.test(part); });
+        return '/media-files/' + n + '?' + keep.concat([r.sigs[n].replace(/^\?/, '')]).join('&');
+      })
       .replace(/\/api\/wenjian\/file\?id=([a-f0-9]{24})(&[^\s"'<>]*)?/g, (m, n, qs) => {
         if (!stale(qs) || !r.wj || !r.wj[n]) return m;
-        if (!qs) return '/api/wenjian/file?id=' + n + r.wj[n];
-        if (/[?&]e=\d+/.test(qs)) return '/api/wenjian/file?id=' + n + r.wj[n];   // 旧签名整段换新
-        return m + r.wj[n];   // orig/poster 等参数保留，签名追加
+        const keep = (qs || '').split('&').filter(Boolean).filter(function (part) { return !/^(?:e|o|s)=/i.test(part); });
+        return '/api/wenjian/file?id=' + n + (keep.length ? '&' + keep.join('&') : '') + r.wj[n];   // 只换签名，orig/poster/play 等业务参数保留
       });
   } catch (e) { return h; }
 }
@@ -3282,14 +3285,15 @@ function renderAtts(atts) {
       info.appendChild(t1); info.appendChild(t2); head.appendChild(info);
       const btns = document.createElement('div'); btns.style.cssText = 'display:flex;gap:6px;flex:none';
       const mk = (txt, href, dl, hi) => { const b = document.createElement('a'); b.textContent = txt; b.href = href; if (dl) { b.download = dl; b.addEventListener('click', (e) => { e.preventDefault(); window.dlOpen(href); try { toast('开始下载 ' + dl, 2200); } catch (_) {} }); } else { b.target = '_blank'; b.rel = 'noopener'; } b.style.cssText = 'padding:5px 12px;border-radius:14px;font-size:13px;text-decoration:none;color:inherit;background:' + (hi ? 'var(--me)' : 'rgba(0,0,0,.06)'); return b; };
-      if (a.previewUrl) btns.appendChild(mk('全屏', a.previewUrl, '', true));
+      const freshPageUrl = (u) => { try { const x = new URL(String(u || ''), location.href); if (a.kind === 'page' && /\/api\/wenjian\/file$/.test(x.pathname)) x.searchParams.set('v', 'html2'); return x.pathname + x.search + x.hash; } catch (_) { return u; } };
+      if (a.previewUrl) btns.appendChild(mk('全屏', freshPageUrl(a.previewUrl), '', true));
       if (a.kind === 'page' && a.previewUrl && wjIdOf(a.previewUrl)) { const lk = mk('链接', '#', '', false); lk.removeAttribute('target'); lk.onclick = (e) => { e.preventDefault(); siteLink({ id: wjIdOf(a.previewUrl) }); }; btns.appendChild(lk); }
       if (a.zipUrl) btns.appendChild(mk('下载zip', a.zipUrl, a.name.replace(/\.apk$/i, '') + '-source.zip', false));
       btns.appendChild(mk('下载', a.url, a.name, false));
       head.appendChild(btns); card.appendChild(head);
       if (a.previewUrl) {
         const fr = document.createElement('iframe');
-        fr.src = a.previewUrl; fr.setAttribute('sandbox', 'allow-scripts'); if (a.kind !== 'page') fr.loading = 'lazy'; fr.title = a.name + ' 界面预览';   // 网页卡片不用 lazy：滚动容器里懒加载的 iframe 有时一直是空白
+        fr.src = freshPageUrl(a.previewUrl); fr.setAttribute('sandbox', 'allow-scripts'); if (a.kind !== 'page') fr.loading = 'lazy'; fr.title = a.name + ' 界面预览';   // 网页卡片不用 lazy：滚动容器里懒加载的 iframe 有时一直是空白
         fr.style.cssText = 'display:block;width:100%;height:520px;border:0;background:#f4f1ec';
         card.appendChild(fr);
         const tip = document.createElement('div'); tip.style.cssText = 'padding:6px 12px 9px;font-size:11.5px;opacity:.55'; if (a.kind === 'app') tip.textContent = '预览是界面原型，真实功能请下载安装 APK（安装时需允许「安装未知应用」）'; else tip.style.display = 'none';

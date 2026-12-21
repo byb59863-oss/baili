@@ -50,7 +50,7 @@ function brief(content) {
   if (!o || typeof o !== 'object') return clipS(head, 500) + '\n（旧的浏览器返回已折叠）' + tail;
   const dg = o.diagnosis || {};
   const keep = {
-    digest: o.digest, ok: o.ok, error: o.error, finalUrl: o.finalUrl, title: dg.title || o.title,
+    digest: o.digest, ok: o.ok, error: o.error, finalUrl: o.finalUrl, title: dg.title || o.title, page_state: o.page_state,
     actionLog: Array.isArray(o.actionLog) ? o.actionLog.slice(-6).map((l) => clipS(l, 200)) : undefined,
     verify: o.verify ? { changed: o.verify.changed } : undefined,
     login_state: o.login_state, files_saved: o.files_saved, images_sent: o.images_sent, screenshots_saved: o.screenshots_saved,

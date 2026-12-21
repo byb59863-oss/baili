@@ -40,7 +40,7 @@
     if (!r.ok) throw new Error(d.error || ('请求失败：HTTP ' + r.status));
     return d;
   }
-  const fileUrl = (id, dl) => '/api/wenjian/file?id=' + encodeURIComponent(id) + (dl ? '&dl=1' : '');
+  const fileUrl = (id, dl, htmlPreview) => '/api/wenjian/file?id=' + encodeURIComponent(id) + (dl ? '&dl=1' : '') + (htmlPreview && !dl ? '&v=html2' : '');
 const ML = (() => {
   const CFG = { imgMax: 8, vidMax: 2, stallMs: 8000, retries: 3 };
   const cache = new Map();     // url -> { blob, obj, kind }   Map 插入顺序即 LRU 顺序
@@ -839,7 +839,7 @@ const ML = (() => {
   const INFO_BTN = '<button type="button" data-v="info" aria-label="详情">' + I_ICON + '</button>';
   function openHtml(it) {
     // sandbox 不给 allow-same-origin：AI 写的网页拿不到本站登录态、也调不了本站接口；服务器返回头也带同样的沙箱
-    const v = showViewer(true, it.name, '<iframe sandbox="allow-scripts allow-popups allow-forms allow-modals" src="' + fileUrl(it.id) + '"></iframe>', INFO_BTN);
+    const v = showViewer(true, it.name, '<iframe sandbox="allow-scripts allow-popups allow-forms allow-modals" src="' + fileUrl(it.id, false, true) + '"></iframe>', INFO_BTN);
     v.querySelector('[data-v="info"]').onclick = () => openSheet(it);
   }
 

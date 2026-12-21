@@ -697,6 +697,9 @@ function pipeFile(res, fp, range) {
 }
 
 const cleanIds = (v) => Array.from(new Set((Array.isArray(v) ? v : [v]).map((x) => String(x || '')).filter((x) => /^[a-f0-9]{24}$/.test(x)))).slice(0, IDS_MAX);
+// HTML 中嵌入的媒体签名只有 6 小时；页面本身不能被浏览器按普通文件长缓存。
+function fileCacheControl(kind) { return kind === 'html' ? 'no-store' : 'private, max-age=86400'; }
+function canReturnNotModified(kind, req) { return kind !== 'html' && !(req && req.headers && req.headers.range); }
 
 /* ============================================================
  * 谷歌云盘：每个账号用自己的谷歌账号授权，文件传到他自己的云盘（站长的云盘不参与）。
@@ -1452,7 +1455,7 @@ async function handle(req, res, sess) {
     const cd = (asDl || !inlineMime ? 'attachment' : 'inline') + "; filename*=UTF-8''" + encodeURIComponent(f.name).replace(/['()*]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());   // 文件名里有 ' ( ) * 时 encodeURIComponent 不转义，会让下载文件名错乱
     const hdr = {
       'Content-Type': asDl || !inlineMime ? 'application/octet-stream' : inlineMime,
-      'Content-Disposition': cd, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, max-age=86400',
+      'Content-Disposition': cd, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': fileCacheControl(f.kind),
       ETag: '"' + f.id + '-' + (st ? st.size : Number(f.size) || 0) + '"',
       // 网页是 AI 写的、不可信：沙箱里跑（没有 allow-same-origin = 拿不到本站登录态，也调不了本站接口）
       'Content-Security-Policy': f.kind === 'html' ? 'sandbox allow-scripts allow-popups allow-forms allow-modals' : "default-src 'none'; sandbox",
@@ -1474,11 +1477,26 @@ async function handle(req, res, sess) {
       const tp = await makeThumb(f.id, fp, u.searchParams.get('view') === '1');
       if (tp) { try { const ts = fs.statSync(tp); return sendFileRanged(req, res, tp, ts.size, Object.assign({}, hdr, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, max-age=604800' })); } catch (_) { /* 回退原图 */ } }
     }
-    if (!st) return gdServe(req, res, owner, f, hdr);   // 本地没有：从用户云盘实时转发
-    if (f.kind === 'html' && req.method === 'GET' && !asDl && st.size < 8 * MB) {   // 网页在沙箱里跑、不带登录 Cookie：站内视频地址换成带签名的，视频才播得出来
-      try { let h = fs.readFileSync(fp, 'utf8'); if (D.signMediaHtml) h = D.signMediaHtml(h, owner); const out = Buffer.from(require('./pinch-inject').injectPinch(h), 'utf8'); res.writeHead(200, Object.assign(hdr, { 'Content-Length': out.length })); return res.end(out); } catch (_) { /* [P0] 故意忽略：files/wenjian 辅助操作失败不影响主流程 */ }
+    // HTML 必须每次回源重写媒体签名。这个分支同时覆盖本地文件和只在 Google Drive 的存量文件；
+    // 不响应 HTML 的 If-None-Match=304，否则浏览器会继续复用已过期签名的旧文档。
+    if (f.kind === 'html' && req.method === 'GET' && !asDl) {
+      try {
+        // HTML 存档可达 MAX_ARCHIVE；不能只处理 8MB 以下，否则大文件会落入原始流式/云盘转发，绕过换签。
+        const htmlCap = Math.max(MAX_ARCHIVE, Number(f.size) || 0, st ? st.size : 0);
+        const raw = st ? fs.readFileSync(fp) : await aiLoadBuf(p, owner, f, htmlCap);
+        let html = raw.toString('utf8');
+        if (D.signMediaHtml) html = D.signMediaHtml(html, owner);
+        const out = Buffer.from(require('./pinch-inject').injectPinch(html), 'utf8');
+        res.writeHead(200, Object.assign({}, hdr, { 'Content-Length': out.length }));
+        return res.end(out);
+      } catch (e) {
+        const code = Number(e && e.statusCode) || 502;
+        res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        return res.end(JSON.stringify({ error: 'HTML 页面读取或媒体换签失败：' + String((e && e.message) || e).slice(0, 180) }));
+      }
     }
-    if (!req.headers.range && String(req.headers['if-none-match'] || '') === hdr.ETag) { res.writeHead(304, { ETag: hdr.ETag, 'Cache-Control': hdr['Cache-Control'] }); return res.end(); }
+    if (!st) return gdServe(req, res, owner, f, hdr);   // 非 HTML 云盘文件：从用户云盘实时转发
+    if (canReturnNotModified(f.kind, req) && String(req.headers['if-none-match'] || '') === hdr.ETag) { res.writeHead(304, { ETag: hdr.ETag, 'Cache-Control': hdr['Cache-Control'] }); return res.end(); }
     return sendFileRanged(req, res, fp, st.size, hdr);
   }
 
@@ -1777,7 +1795,7 @@ async function aiSend(owner, o) {
         items.push({ type: 'image', filename: f.name, size, url: '/api/wenjian/file?id=' + f.id });
       } else if (f.kind === 'html') {
         // 文件库里的网页：原样发（只给地址，不把内容塞进回复）——不走聊天的「网页自检 / 重写」，文件一个字都不会被改；任意大小
-        items.push({ type: 'page', filename: f.name, size, url: '/api/wenjian/file?id=' + f.id + '&dl=1', previewUrl: '/api/wenjian/file?id=' + f.id });
+        items.push({ type: 'page', filename: f.name, size, url: '/api/wenjian/file?id=' + f.id + '&dl=1', previewUrl: '/api/wenjian/file?id=' + f.id + '&v=html2' });
       } else if (f.kind === 'video') {
         items.push({ type: 'video', filename: f.name, size, url: '/api/wenjian/file?id=' + f.id });   // 聊天里直接播放（走同源登录态 + Range）
       } else {
@@ -1881,4 +1899,4 @@ async function aiSaveFile(owner, name, srcPath) {
   return put(owner, { name, srcPath, source: 'browser', tier: 'stash' }, Infinity);
 }
 
-module.exports = { init, gdMigrateTokens, handle, publishSite, sitePage, aiZipFiles, aiSend, aiSendEntry, aiDelete, aiList, aiRead, aiRawFile, aiSaveFile, purgeOwner, gdConnectFromTokens, gdInfo, gdAccessToken, gdForget, archiveBuffer, archiveFile, archiveOne, archiveChatOut, archiveUserImages, archiveArtifacts, purgeExpired, reconcile, _gdRecover: gdRecover, _put: put, _reclaimLocal: reclaimLocal, _kindOf: kindOf, _pool: pool, _usage: usage, _ensureTiers: ensureTiers, _probeMeta: probeMeta, _makePoster: makePoster };
+module.exports = { init, gdMigrateTokens, handle, publishSite, sitePage, aiZipFiles, aiSend, aiSendEntry, aiDelete, aiList, aiRead, aiRawFile, aiSaveFile, purgeOwner, gdConnectFromTokens, gdInfo, gdAccessToken, gdForget, archiveBuffer, archiveFile, archiveOne, archiveChatOut, archiveUserImages, archiveArtifacts, purgeExpired, reconcile, _gdRecover: gdRecover, _put: put, _reclaimLocal: reclaimLocal, _kindOf: kindOf, _pool: pool, _usage: usage, _ensureTiers: ensureTiers, _probeMeta: probeMeta, _makePoster: makePoster, _fileCacheControl: fileCacheControl, _canReturnNotModified: canReturnNotModified };

@@ -12,8 +12,8 @@ const i = src.indexOf('async function museDispatch'), j = src.indexOf('/** 后�
 const skip = i < 0 || j < i ? 'server.js 里没找到 museDispatch' : false;
 
 const RESUMABLE = ['failed', 'paused', 'waiting'];
-function harness(tasks) {
-  const calls = [];
+function harness(tasks, openResult) {
+  const calls = [], openCalls = [];
   const engine = {
     calls,
     async resumeInfo(sub, id) { const t = tasks.find((x) => x.id === id); return { id, status: t.status, resumable: RESUMABLE.includes(t.status), needsSecret: !!t.needsSecret && !t.primed }; },
@@ -26,13 +26,13 @@ function harness(tasks) {
     frontAgent, taskEngine: engine, taskEngineLib: { shortTitle: (p) => String(p).slice(0, 12) },
     redactText: (x) => String(x).replace(/\d{13,19}/g, '[已打码]'), currentSiteOf: () => null, slimSession: () => ({}),
     probeGuessedSite: async () => true, hostOfUrl: () => '', sameSiteHost: () => true, liveViewOf: () => null, accessForSession: () => ({}),
-    aegntBrowser: { preopenLive: async () => null }, currentSiteByOwner: new Map(),
+    aegntBrowser: { preopenLive: async (o) => { openCalls.push(o.url); return openResult || null; } }, currentSiteByOwner: new Map(),
     verifyResultClaim: require('../task/result-evidence').verifyResultClaim,
   };
   const names = Object.keys(stubs);
   const fn = new Function(...names, src.slice(i, j) + '\nreturn museDispatch;')(...names.map((n) => stubs[n]));
   const list = () => tasks.map((t) => Object.assign({}, t));
-  return { engine, run: (raw, msgs, opts) => fn({ sub: 'u1' }, { convId: 'c1' }, raw, msgs, list(), 'm', opts) };
+  return { engine, openCalls, run: (raw, msgs, opts) => fn({ sub: 'u1' }, { convId: 'c1' }, raw, msgs, list(), 'm', opts) };
 }
 const mk = (over) => Object.assign({ id: 'T1', conv: 'c1', title: '结账：填卡下单', status: 'failed', createdAt: Date.now() - 60000, updatedAt: Date.now() - 1000 }, over || {});
 const chat = (...pairs) => pairs.map(([role, content]) => ({ role, content }));
@@ -115,4 +115,25 @@ test('编造结果断言无证据：回复说卡被拒但任务无证据 → 改
   const r = await h.run('上次那张卡被支付页拒了，卡号校验没过，换张卡再试。\n【动作：none】', chat(['user', '怎么样了']));
   assert.doesNotMatch(r.text, /被支付页拒了/);
   assert.match(r.text, /未确认/);
+});
+
+test('复合祈使 + 尾部无关反问：真实打开站点，并在同一轮创建页面操作任务', { skip }, async () => {
+  const h = harness([], { ok: true, finalUrl: 'https://chatgpt.com/' });
+  const user = '打开ChatGPT，然后在页面搜索框输入 Baili 无害测试短语';
+  const reply = 'ChatGPT 已经打开了，我接着处理。之前暂停的旧任务要不要一起接着做？';
+  const r = await h.run(reply, chat(['user', user]));
+  assert.deepEqual(h.openCalls, ['https://chatgpt.com/']);
+  assert.equal(h.engine.calls.filter((x) => x[0] === 'create').length, 1);
+  assert.match(h.engine.calls.find((x) => x[0] === 'create')[1], /chatgpt\.com/);
+  assert.match(r.text, /ChatGPT 已经打开了/);
+});
+
+test('打开没有 live 导航证据时，不得回复称站点已经打开', { skip }, async () => {
+  const h = harness([]);
+  const user = '打开ChatGPT，然后在页面搜索框输入 Baili 无害测试短语';
+  const r = await h.run('ChatGPT 已经打开了，我接着处理。', chat(['user', user]));
+  assert.deepEqual(h.openCalls, ['https://chatgpt.com/']);
+  assert.doesNotMatch(r.text, /已经打开|已收到浏览器导航结果/);
+  assert.match(r.text, /没有返回已导航的页面地址/);
+  assert.equal(h.engine.calls.filter((x) => x[0] === 'create').length, 1);
 });

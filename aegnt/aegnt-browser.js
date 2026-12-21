@@ -1411,10 +1411,25 @@ function lightStateInPage() {
     const t = String(el.innerText || el.getAttribute('data-error') || el.validationMessage || '').replace(/\s+/g, ' ').trim();
     if (t && t.length <= 200 && vis(el) && !msgs.includes(t)) msgs.push(t);
   }
+  const successMessages = [];
+  for (const el of document.querySelectorAll('[role=status],.success,.confirmation,[class*=success i],[data-status=success]')) {
+    if (successMessages.length >= 8) break;
+    const t = String(el.innerText || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+    if (t && t.length <= 200 && vis(el) && !successMessages.includes(t)) successMessages.push(t);
+  }
   const fields = [...document.querySelectorAll('input:not([type=hidden]),select,textarea')].filter(vis);
+  const invalid = fields.filter((e) => e.getAttribute('aria-invalid') === 'true' || (e.validity && !e.validity.valid && e.value));
+  const invalidFieldDetails = invalid.slice(0, 12).map((e) => ({
+    type: String(e.type || e.tagName || '').slice(0, 24),
+    name: String(e.name || '').slice(0, 80),
+    id: String(e.id || '').slice(0, 80),
+    autocomplete: String(e.autocomplete || e.getAttribute('autocomplete') || '').slice(0, 80),
+    label: String(e.getAttribute('aria-label') || (e.labels && [...e.labels].map((x) => x.innerText || '').join(' ')) || '').replace(/\s+/g, ' ').trim().slice(0, 100),
+    message: String(e.validationMessage || '').replace(/\s+/g, ' ').trim().slice(0, 160),
+  }));
   return {
-    url: location.href, title: document.title, validationMessages: msgs,
-    invalidFields: fields.filter((e) => e.getAttribute('aria-invalid') === 'true' || (e.validity && !e.validity.valid && e.value)).length,
+    url: location.href, title: document.title, validationMessages: msgs, successMessages,
+    invalidFields: invalid.length, invalidFieldDetails,
     filledFields: fields.filter((e) => String(e.value || '').length > 0).length, totalFields: fields.length,
   };
 }

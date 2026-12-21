@@ -23,7 +23,7 @@ function create({ getPool, prefix = 'baili_' }) {
         ask_before INT NOT NULL DEFAULT 1, auto_resume INT NOT NULL DEFAULT 1, model VARCHAR(100) NOT NULL DEFAULT '', session TEXT NULL, host VARCHAR(191) NOT NULL DEFAULT '',
         sec BIGINT NOT NULL DEFAULT 0, tin BIGINT NOT NULL DEFAULT 0, tout BIGINT NOT NULL DEFAULT 0, resumes INT NOT NULL DEFAULT 0, quick_resumes INT NOT NULL DEFAULT 0,
         last_resume_at BIGINT NOT NULL DEFAULT 0, rounds INT NOT NULL DEFAULT 0, errors INT NOT NULL DEFAULT 0, next_run_at BIGINT NOT NULL DEFAULT 0,
-        conv VARCHAR(64) NOT NULL DEFAULT '', notified_at BIGINT NOT NULL DEFAULT 0,
+        conv VARCHAR(64) NOT NULL DEFAULT '', notified_at BIGINT NOT NULL DEFAULT 0, internal TINYINT NOT NULL DEFAULT 0,
         created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL, KEY idx_task_user(user_sub, created_at), KEY idx_task_status(status)) ${E}`);
       await p.query(`CREATE TABLE IF NOT EXISTS ${T.steps} (task_id VARCHAR(24) NOT NULL, idx INT NOT NULL, title VARCHAR(300) NOT NULL, \`external\` INT NOT NULL DEFAULT 0,
         status VARCHAR(10) NOT NULL DEFAULT 'todo', attempts INT NOT NULL DEFAULT 0, approved INT NOT NULL DEFAULT 0, result MEDIUMTEXT NULL, actions MEDIUMTEXT NULL, atts MEDIUMTEXT NULL,
@@ -32,6 +32,9 @@ function create({ getPool, prefix = 'baili_' }) {
       // 对话派活：conv = 这个任务是从哪段对话派出来的（空 = 老任务，不往对话里送）；notified_at = 上次把结果送进对话的时间
       try { await p.query(`ALTER TABLE ${T.tasks} ADD COLUMN conv VARCHAR(64) NOT NULL DEFAULT ''`); } catch (e) { if (!/duplicate column|exists/i.test(String((e && e.message) || ''))) throw e; }
       try { await p.query(`ALTER TABLE ${T.tasks} ADD COLUMN notified_at BIGINT NOT NULL DEFAULT 0`); await p.query(`UPDATE ${T.tasks} SET notified_at=updated_at`); } catch (e) { if (!/duplicate column|exists/i.test(String((e && e.message) || ''))) throw e; }   // 第一次加列：已有的任务都算「已通知」，不会一股脑涌进对话
+      try { await p.query(`ALTER TABLE ${T.tasks} ADD COLUMN internal TINYINT NOT NULL DEFAULT 0`); } catch (e) { if (!/duplicate column|exists/i.test(String((e && e.message) || ''))) throw e; }   // 内部自测任务按来源隔离，不参与用户聊天汇报
+      // 事故中已经进入用户聊天的两条自测任务：按稳定任务 ID 前缀一次性迁移，不能靠标题/memo 关键词推断内部属性。
+      await p.query(`UPDATE ${T.tasks} SET internal=1 WHERE id LIKE 'd7486e%' OR id LIKE '9ca902%'`);
       try { await p.query(`ALTER TABLE ${T.tasks} ADD COLUMN budget_lvl INT NOT NULL DEFAULT 0`); } catch (e) { if (!/duplicate column|exists/i.test(String((e && e.message) || ''))) throw e; }   // （已弃用，保留列）旧预算刹车档位
       try { await p.query(`ALTER TABLE ${T.tasks} ADD COLUMN prog_tok BIGINT NOT NULL DEFAULT 0`); } catch (e) { if (!/duplicate column|exists/i.test(String((e && e.message) || ''))) throw e; }   // 无进展熔断基线：最近一次有实际进展时的累计 token
       await p.query(`CREATE TABLE IF NOT EXISTS ${T.logs} (id BIGINT AUTO_INCREMENT PRIMARY KEY, task_id VARCHAR(24) NOT NULL, at BIGINT NOT NULL, text VARCHAR(500) NOT NULL,
@@ -56,18 +59,19 @@ function create({ getPool, prefix = 'baili_' }) {
     available: () => !!getPool(),
     async insert(t) { t = scrubRow(t); const k = Object.keys(t); await q(`INSERT INTO ${T.tasks} (${k.join(',')}) VALUES (${marks(k)})`, Object.values(t)); },
     async get(id) { return (await q(`SELECT * FROM ${T.tasks} WHERE id=?`, [id]))[0] || null; },
-    async listByUser(sub) { return q(`SELECT * FROM ${T.tasks} WHERE user_sub=? ORDER BY created_at DESC LIMIT 200`, [sub]); },
+    async listByUser(sub) { return q(`SELECT * FROM ${T.tasks} WHERE user_sub=? ORDER BY created_at DESC LIMIT 200`, [sub]); }, // 创建任务配额仍统计内部任务，避免内部任务绕过存储配额
+    async listVisibleByUser(sub) { return q(`SELECT * FROM ${T.tasks} WHERE user_sub=? AND internal=0 ORDER BY created_at DESC LIMIT 200`, [sub]); },
     /** 页面实时跳动用：只取还在动的任务的用量，不读步骤 / 日志 */
-    async usageByUser(sub) { return q(`SELECT id, status, phase, sec, tin, tout FROM ${T.tasks} WHERE user_sub=? AND status IN ('running','confirm','queued')`, [sub]); },
+    async usageByUser(sub) { return q(`SELECT id, status, phase, sec, tin, tout FROM ${T.tasks} WHERE user_sub=? AND internal=0 AND status IN ('running','confirm','queued')`, [sub]); },
     /** 从对话派出来、还在动的任务（对话里的进度小条 + 前台对话员的「后台任务」清单用） */
-    async chatActive(sub) { return q(`SELECT * FROM ${T.tasks} WHERE user_sub=? AND conv<>'' AND status IN ('queued','running','waiting','confirm') ORDER BY created_at DESC LIMIT 30`, [sub]); },
+    async chatActive(sub) { return q(`SELECT * FROM ${T.tasks} WHERE user_sub=? AND internal=0 AND conv<>'' AND status IN ('queued','running','waiting','confirm') ORDER BY created_at DESC LIMIT 30`, [sub]); },
     /** 从对话派出来、有新结果还没送进对话的任务：做完 / 失败 / 停下来等用户确认 */
-    async chatPending(sub) { return q(`SELECT * FROM ${T.tasks} WHERE user_sub=? AND status IN ('done','failed','confirm') AND updated_at>notified_at ORDER BY updated_at ASC LIMIT 10`, [sub]); },
-    // 只带还在动的 + 最近动过的可继续任务：所有 paused 不论多久都进清单，会让对话员
-    // 把几天前的旧任务当当前话题、兜底恢复时抓错（2026-12-21 事故）。任务页 list 不受影响，
+    async chatPending(sub) { return q(`SELECT * FROM ${T.tasks} WHERE user_sub=? AND internal=0 AND conv<>'' AND status IN ('done','failed','confirm') AND updated_at>notified_at ORDER BY updated_at ASC LIMIT 10`, [sub]); },
+    // 对话上下文只放当前活跃任务和最近结果；paused 留在任务页，不把历史暂停任务塞回对话员的当前话题。
+    // 任务页 list 不受影响，
     // 用户在任务页点「继续」恢复旧任务的路径照常。
-    async chatRecent(sub, since) { return q(`SELECT * FROM ${T.tasks} WHERE user_sub=? AND conv<>'' AND (status IN ('queued','running','waiting','confirm') OR updated_at>?) ORDER BY created_at DESC LIMIT 12`, [sub, since]); },
-    async markNotified(sub, ids) { if (!ids.length) return; await q(`UPDATE ${T.tasks} SET notified_at=? WHERE user_sub=? AND id IN (${marks(ids)})`, [Date.now(), sub].concat(ids)); },
+    async chatRecent(sub, since, conv) { const key = String(conv || '').slice(0, 64); if (!key) return []; return q(`SELECT * FROM ${T.tasks} WHERE user_sub=? AND internal=0 AND conv=? AND (status IN ('queued','running','waiting','confirm') OR (status IN ('failed','done') AND updated_at>?)) ORDER BY created_at DESC LIMIT 12`, [sub, key, since]); },
+    async markNotified(sub, ids) { if (!ids.length) return; await q(`UPDATE ${T.tasks} SET notified_at=? WHERE user_sub=? AND internal=0 AND conv<>'' AND id IN (${marks(ids)})`, [Date.now(), sub].concat(ids)); },
     async listByStatus(list) { return q(`SELECT * FROM ${T.tasks} WHERE status IN (${marks(list)}) ORDER BY updated_at ASC LIMIT 500`, list); },
     /** onlyIf：只有当前状态在这些里面才改（防止暂停之后被收尾中的执行覆盖）。返回有没有改到 */
     async update(id, patch, onlyIf) {
@@ -83,6 +87,7 @@ function create({ getPool, prefix = 'baili_' }) {
     },
     async steps(id) { return q(`SELECT * FROM ${T.steps} WHERE task_id=? ORDER BY idx`, [id]); },
     async stepSummary(ids) { return ids.length ? q(`SELECT task_id, idx, title, status, \`external\` FROM ${T.steps} WHERE task_id IN (${marks(ids)}) ORDER BY idx`, ids) : []; },
+    async stepActions(ids) { return ids.length ? q(`SELECT task_id, idx, actions FROM ${T.steps} WHERE task_id IN (${marks(ids)}) ORDER BY task_id, idx`, ids) : []; },
     async addStep(id, idx, title, external) { await q(`INSERT INTO ${T.steps} (task_id, idx, title, \`external\`, updated_at) VALUES (?,?,?,?,?)`, [id, idx, redact(String(title || '')), external ? 1 : 0, Date.now()]); },
     async updateStep(id, idx, patch) { const s = setSql(Object.assign({ updated_at: Date.now() }, scrubRow(patch))); await q(`UPDATE ${T.steps} SET ${s.cols} WHERE task_id=? AND idx=?`, s.vals.concat(id, idx)); },
     async removeStepsAfter(id, idx) { await q(`DELETE FROM ${T.steps} WHERE task_id=? AND idx>?`, [id, idx]); },

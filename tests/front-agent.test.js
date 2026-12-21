@@ -538,3 +538,40 @@ test('历史构造：任务汇报带来源标记，旧汇报折叠，不当当�
   assert.match(out[2].content, /后台任务汇报/);
   assert.equal(out[3].content, '输入吧');
 });
+
+// 2026-12-21：助手尾部关于另一件事的反问，不得吞掉用户已明确下达的复合祈使指令。
+test('复合打开指令：尾部无关反问不吞掉当前打开与派发', () => {
+  const user = '打开ChatGPT，然后在页面搜索框输入 Baili 无害测试短语';
+  const reply = '好，我这就去打开并处理。之前暂停的旧任务要不要一起接着做？';
+  const ex = fa.extract(reply, []);
+  assert.equal(fa.isAskingBack(ex.text), true);
+  assert.equal(fa.isConfirming(ex.text), true, '尾问确实像是在请求拍板，但它不是当前祈使指令');
+  assert.match(fa.missedSpawn(ex, ex.text, user), /打开ChatGPT/);
+  assert.equal(fa.inferActionPrompt(user), user);
+  assert.deepEqual(fa.compositeOpenIntent(user), {
+    kind: 'open_site', name: 'chatgpt', url: 'https://chatgpt.com/', target_url: 'https://chatgpt.com/', via: 'registry', composite: true,
+  });
+});
+
+test('纯打开 + 页面动作之外的确认问题仍留待用户回答', () => {
+  const ex = fa.extract('你确定要我去做吗？', []);
+  assert.equal(fa.missedSpawn(ex, ex.text, '帮我安排一个还没说清楚内容的事情'), '');
+  assert.equal(fa.compositeOpenIntent('打开ChatGPT'), null, '纯打开继续走确定性打开路径');
+});
+
+test('内部任务不会进入对话员后台任务清单', () => {
+  const text = fa.statusBlock([
+    { id: 'internal', title: '续跑自测暂停了', status: 'paused', memo: '测试用哪个城市', internal: true },
+    { id: 'user', title: '用户网页任务', status: 'running' },
+  ]);
+  assert.match(text, /用户网页任务/);
+  assert.doesNotMatch(text, /自测|测试用哪个城市/);
+});
+
+
+test('复合打开站点解析要求 ASCII 别名边界', () => {
+  assert.equal(fa.compositeOpenIntent('打开 xylophone 看看页面'), null, '短别名 x 不得吞掉其它站名');
+  assert.deepEqual(fa.compositeOpenIntent('打开 x.com 然后搜索'), {
+    kind: 'open_site', name: 'x.com', url: 'https://x.com/', target_url: 'https://x.com/', via: 'domain', composite: true,
+  });
+});

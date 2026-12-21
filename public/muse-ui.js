@@ -101,11 +101,12 @@
   const SHOT_RE = /^(screenshot-|douyin-login-|webimg-|markup_)/i;   // 执行员过程中的浏览器截图：只是过程，不发给用户
   const WJ_RE = /^\/api\/wenjian\/file\?id=([a-f0-9]{24})/;
   const isHtmlName = (n) => /\.html?$/i.test(String(n || ''));
+  const freshHtmlPreview = (u) => { try { const x = new URL(String(u || ''), location.href); if (/\/api\/wenjian\/file$/.test(x.pathname)) x.searchParams.set('v', 'html2'); return x.pathname + x.search + x.hash; } catch (_) { return u; } };
   /** 交付物只留：网页 → 可直接预览的卡片（和 Muse 一样，没有下载卡片）；图片 / 视频照常；截图丢掉 */
   function buildAtts(n) {
     const raw = Array.isArray(n.deliver && n.deliver.atts) ? n.deliver.atts.slice(0, 20) : [];
     const out = [], pages = new Set();
-    const addPage = (name, url, previewUrl, size) => { if (pages.has(previewUrl)) return; pages.add(previewUrl); out.push({ kind: 'page', name: String(n.title || name || '网页').slice(0, 40), url, previewUrl, size: size || 0 }); };
+    const addPage = (name, url, previewUrl, size) => { previewUrl = freshHtmlPreview(previewUrl); if (pages.has(previewUrl)) return; pages.add(previewUrl); out.push({ kind: 'page', name: String(n.title || name || '网页').slice(0, 40), url, previewUrl, size: size || 0 }); };
     for (const a of raw) {
       if (!a) continue;
       if (a.kind === 'card' || a.kind === 'cookie_import' || a.kind === 'vpn_sub' || a.kind === 'perm' || a.kind === 'api') { out.push(a); continue; }   // 下载卡片等：没有顶层链接，原样显示
@@ -161,7 +162,7 @@
   const tst = (m) => { try { if (typeof toast === 'function') toast(m, 2200); } catch (_) { /* 没有提示框就算了 */ } };
   function openFull(a) {
     const o = document.createElement('div'); o.className = 'mpFull';
-    const fr = document.createElement('iframe'); fr.src = a.previewUrl; fr.setAttribute('sandbox', 'allow-scripts allow-pointer-lock'); fr.title = a.name;
+    const fr = document.createElement('iframe'); fr.src = freshHtmlPreview(a.previewUrl); fr.setAttribute('sandbox', 'allow-scripts allow-pointer-lock'); fr.title = a.name;
     const x = document.createElement('button'); x.type = 'button'; x.className = 'x'; x.textContent = '✕'; x.setAttribute('aria-label', '关闭'); x.onclick = () => o.remove();
     o.appendChild(fr); o.appendChild(x); document.body.appendChild(o);
   }
@@ -187,7 +188,7 @@
       } else if (k === 'link') {
         const id = typeof wjIdOf === 'function' ? wjIdOf(a.previewUrl) : '';
         if (id && typeof siteLink === 'function') { try { await siteLink({ id }); } catch (_) { tst('生成链接没成功，稍后再试'); } return; }   // 文件库里的网页：生成可分享的网站链接
-        const link = absUrl(a.previewUrl);
+        const link = absUrl(freshHtmlPreview(a.previewUrl));
         try { await navigator.clipboard.writeText(link); tst('链接已复制'); } catch (_) { tst(link); }
       } else if (k === 'dl') {
         try { if (window.dlOpen) window.dlOpen(a.url); else window.open(a.url, '_blank'); tst('开始下载'); } catch (_) { tst('下载没成功，稍后再试'); }
@@ -200,7 +201,7 @@
     c.innerHTML = '<div class="pv"></div><div class="ft"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a13.5 13.5 0 0 1 0 18"/><path d="M12 3a13.5 13.5 0 0 0 0 18"/></svg></div><div class="tx"><div class="tt"></div><div class="ts">Space</div></div><button type="button" class="mn" aria-label="More" aria-haspopup="menu"><svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg></button></div>';
     c.querySelector('.tt').textContent = nm;
     const pv = c.querySelector('.pv'), fr = document.createElement('iframe');
-    fr.src = a.previewUrl; fr.setAttribute('sandbox', 'allow-scripts allow-pointer-lock'); fr.title = nm;
+    fr.src = freshHtmlPreview(a.previewUrl); fr.setAttribute('sandbox', 'allow-scripts allow-pointer-lock'); fr.title = nm;
     pv.appendChild(fr);
     const fit = () => { const w = pv.clientWidth; if (w) fr.style.transform = 'scale(' + (w / 1200) + ')'; };
     if (window.ResizeObserver) new ResizeObserver(fit).observe(pv); setTimeout(fit, 0); setTimeout(fit, 300);

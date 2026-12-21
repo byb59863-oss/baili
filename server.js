@@ -1995,11 +1995,21 @@ function resignWjHtml(html, owner, ttlMs) {
     const e = Date.now() + (ttlMs || 6 * 3600 * 1000);
     const sig = '&e=' + e + '&o=' + encodeURIComponent(String(owner)) + '&s=' + wjSig(n, String(owner), e);
     if (!qs) return '/api/wenjian/file?id=' + n + sig;
-    if (em) return '/api/wenjian/file?id=' + n + sig;   // 旧签名整段换新
-    return m + sig;   // orig/poster 等参数保留
+    const keep = qs.split('&').filter(Boolean).filter((part) => !/^(?:e|o|s)=/i.test(part));
+    return '/api/wenjian/file?id=' + n + (keep.length ? '&' + keep.join('&') : '') + sig;   // 只替换签名参数，orig/poster/play 等业务参数保留
   });
 }
 const mediaSig = (name, exp) => KEYS.hmac('link', 'media|' + name + '|' + exp);
+function resignPageMediaHtml(html, owner) {
+  const media = String(html || '').replace(/\/media-files\/([a-f0-9]{24}\.mp4)(\?[^\s"'<>]*)?/g, (m, n, qs) => {
+    const em = /[?&]e=(\d+)/.exec(qs || '');
+    if (em && Number(em[1]) >= Date.now() + 5 * 60000) return m;
+    const keep = String(qs || '').replace(/^\?/, '').split('&').filter(Boolean).filter((part) => !/^(?:e|s)=/i.test(part));
+    const e = Date.now() + 6 * 3600 * 1000;
+    return '/media-files/' + n + '?' + keep.concat(['e=' + e, 's=' + mediaSig(n, e)]).join('&');
+  });
+  return resignWjHtml(media, owner);
+}
 function mediaSigOk(name, url) {
   const m = /[?&]e=(\d+)&s=([\w-]+)/.exec(String(url || ''));
   if (!m || Number(m[1]) < Date.now()) return false;
@@ -3545,17 +3555,20 @@ async function handleChatCore(body) {
               aegntBrowser.preopenLive({ owner: ownerD, url: target, emit: chatEmit, developer: !!access.developer, view: lv || undefined }),
               new Promise((r) => setTimeout(() => r(null), 25000)),
             ]);
-            const finalUrl = opened && opened.finalUrl ? String(opened.finalUrl) : '';
+            const finalUrl = opened && opened.ok !== false && opened.finalUrl ? String(opened.finalUrl) : '';
             const finalHost = hostOfUrl(finalUrl), targetHost = hostOfUrl(target);
             const landedSearch = /bing\.com\/search|google\.[a-z.]+\/search/i.test(finalUrl);
-            if (guessNote) {
-              done = { text: guessNote + '画面在上面。', atts: [] };
+            if (!finalUrl) {
+              done = { text: '浏览器没有返回已导航的页面地址，无法确认「' + di.name + '」已经打开。', atts: [{ kind: 'card', title: di.name, subtitle: target, body: '', tip: '', client: '', buttons: [{ label: '打开链接', action: 'open', value: target, primary: true }] }] };
+            } else if (guessNote) {
+              currentSiteByOwner.set(ownerD, { name: frontAgent.siteNameOfUrl(finalUrl) || di.name, url: finalUrl, at: Date.now() });
+              done = { text: guessNote + '已收到导航结果，画面在上面。', atts: [] };
             } else if (finalHost && !sameSiteHost(finalHost, targetHost) && (di.guess || landedSearch)) {
               currentSiteByOwner.set(ownerD, { name: frontAgent.siteNameOfUrl(finalUrl) || finalHost, url: finalUrl, at: Date.now() });
-              done = { text: '好，打开「' + di.name + '」了，不过它跳转到了 ' + finalHost + '，画面在上面。', atts: [] };
+              done = { text: '打开请求已导航到 ' + finalHost + '，画面在上面。', atts: [] };
             } else {
-              currentSiteByOwner.set(ownerD, { name: frontAgent.siteNameOfUrl(target) || di.name, url: finalUrl && sameSiteHost(finalHost, targetHost) ? finalUrl : target, at: Date.now() });
-              done = { text: '好，已经在浏览器里打开「' + di.name + '」了，画面在上面。', atts: [] };
+              currentSiteByOwner.set(ownerD, { name: frontAgent.siteNameOfUrl(finalUrl) || di.name, url: finalUrl, at: Date.now() });
+              done = { text: '好，已收到浏览器导航结果，「' + di.name + '」已打开，画面在上面。', atts: [] };
             }
           } catch (e) {
             console.warn('open_site 浏览器打开失败，退回卡片：', e.message);
@@ -3744,7 +3757,7 @@ async function handleChatCore(body) {
   if (museFront) {
     chitchatOnly = true;   // 不带 30 个工具说明书、不带文件规则
     effortLevel = 'low'; thinkOn = false;   // 对话员要快：不先思考
-    try { museList = await taskEngine.chatBrief(String(sess.sub)); } catch (e) { console.warn('[muse] 读后台任务清单失败：' + e.message); }
+    try { museList = await taskEngine.chatBrief(String(sess.sub), String(body.convId || body.convKey || '')); } catch (e) { console.warn('[muse] 读后台任务清单失败：' + e.message); }
     console.log('🧵 对话员模式：本轮不跑工具循环，动手的事派给后台执行员（后台任务 ' + museList.length + ' 个）');
   }
   // 任务的每一步也走这里（custom:false）：替用户对外说话 / 写汇报时同样要读控制台人设；只有「拆步骤只要文字」那一步不带，免得人设口吻污染结构化输出
@@ -6000,28 +6013,39 @@ async function museDispatch(sess, body, rawText, allMessages, museList, model, o
   const ex = frontAgent.extract(rawText, museList);
   {   // 只说没做：回复里答应了「我去…」却没写派活标记，按用户原话补派一件
     const lastUser = [...(Array.isArray(allMessages) ? allMessages : [])].reverse().find((m) => m && m.role === 'user');
-    // 对话员这一条是在反问用户（「你确定吗？」）：后面所有「替他补派」的兜底都不能触发——他还没回答，不能自己开干；
-    // 它自己同一条里写了【派活】、又在问「要不要 / 确定吗」，也只算「先问我」：任务建出来停在待确认，等用户说同意。
-    if (ex.asking) console.log('[muse] 对话员在反问用户，不补派、不按原话自动派发');
+    // 反问只对需要用户拍板的当前事项生效；inferActionPrompt 会判断用户当前消息是否已是明确祈使指令。
+    // 不把整条回复的语气标志当全局派发闸门，尤其不能让尾部关于另一件事的反问吞掉当前打开/操作。
+    if (ex.asking) console.log('[muse] 对话员带有反问语气；按用户当前指令独立判断派发，不以语气标志拦截整轮动作');
     // （已去掉「回复以问号结尾 → 改成先问我」：授权由 gateSpawns 按用户原话决定，不再因为对话员自己的反问卡住任务）
     const curSite = currentSiteOf(sess.sub, (Array.isArray(allMessages) ? allMessages : []).slice(0, -1));
     const pageAct = frontAgent.resolvePageAction(lastUser && lastUser.content, (Array.isArray(allMessages) ? allMessages : []).slice(0, -1), curSite);
-    const wrapPage = (txt) => pageAct && !pageAct.explicit ? frontAgent.pageActionPrompt(txt, pageAct.site) : txt;
-    const miss = ex.asking ? '' : frontAgent.missedSpawn(ex, ex.text, lastUser && lastUser.content);
-    const confirmed = ex.asking ? '' : frontAgent.confirmedPrompt(ex, ex.text, allMessages);   // 用户刚答了「确定」、对话员也答应去做却没写派活：按反问之前那件事补派
+    const compositeOpen = lastUser ? frontAgent.compositeOpenIntent(lastUser.content) : null;
+    if (compositeOpen) ex.openSite = compositeOpen;   // 用户原话里的明确站点优先于模型补写的目标
+    const wrapPage = (txt) => {
+      if (ex.openSite && ex.openSite.composite && ex.openSite.target_url) {
+        const prefix = '[本轮先打开站点] ' + ex.openSite.name + ' ' + ex.openSite.target_url + '\n[用户原话] ';
+        return String(txt || '').startsWith(prefix) ? String(txt || '') : prefix + String(txt || '');
+      }
+      if (pageAct && !pageAct.explicit) return frontAgent.pageActionPrompt(txt, pageAct.site);
+      return txt;
+    };
+    const miss = frontAgent.missedSpawn(ex, ex.text, lastUser && lastUser.content);
+    const confirmed = frontAgent.confirmedPrompt(ex, ex.text, allMessages);   // 只把需要用户拍板的反问留作确认，不让无关尾问吞掉当前指令
     if (confirmed) { ex.spawn.push({ prompt: confirmed.slice(0, 4000), title: '', type: 'normal', schedule: '' }); console.warn('[muse] 用户确认后对话员没写派活，已按确认前的原话补派：' + confirmed.slice(0, 40)); }
     if (miss) { ex.spawn.push({ prompt: wrapPage(miss).slice(0, 4000), title: pageAct && !pageAct.explicit ? '在' + pageAct.site.name + '执行指令' : '', type: 'normal', schedule: '' }); console.warn('[muse] 对话员答应了却没派活，已按用户原话补派：' + miss.slice(0, 40)); }
     // 更稳的最后一道兜底：明确的制作 / 下载 / 文件 / 浏览器 / 服务器操作命令，
     // 即使前台模型没有承诺、没有写派活标记，也直接交给后台执行员；避免用户重复说“发啊”。
-    if (!ex.asking && !ex.spawn.length && !(ex.amend && ex.amend.length) && !ex.stop.length && !ex.resume.length && !ex.approve.length) {
+    if (!ex.spawn.length && !(ex.amend && ex.amend.length) && !ex.stop.length && !ex.resume.length && !ex.approve.length) {
       const direct = frontAgent.inferActionPrompt(lastUser && lastUser.content);
       if (direct) { ex.spawn.push({ prompt: wrapPage(direct).slice(0, 4000), title: pageAct && !pageAct.explicit ? '在' + pageAct.site.name + '执行指令' : '', type: 'normal', schedule: '' }); console.warn('[muse] 明确执行指令未派活，已按用户原话自动派发：' + direct.slice(0, 60)); }
     }
+    // 不论任务标记来自模型还是代码兜底，都把同一个复合打开目标绑定进本轮实际派发说明。
+    if (ex.openSite && ex.openSite.composite) ex.spawn = ex.spawn.map((sp) => Object.assign({}, sp, { prompt: wrapPage(sp.prompt).slice(0, 4000) }));
   }
   const sub = String(sess.sub), tasks = [], notes = [];
   // 模型语义给目标、代码校验执行：【打开：名称｜URL】→ 校验 URL 合理+可达后直接开浏览器推画面。
   // 模型没给 URL / URL 不可达时才走注册表/.com猜测/搜索兜底（resolveSiteName）。
-  if (ex.openSite && !ex.asking) {
+  if (ex.openSite) {
     const os = ex.openSite;
     let target = os.target_url || '';
     if (target && !(await probeGuessedSite(target))) { console.warn('[muse] 模型给的目标不可达，退兜底解析：' + target); target = ''; }
@@ -6040,13 +6064,21 @@ async function museDispatch(sess, body, rawText, allMessages, museList, model, o
           aegntBrowser.preopenLive({ owner: sub, url: target, emit, developer: !!(accessForSession(sess) || {}).developer, view: lv || undefined }),
           new Promise((r) => setTimeout(() => r(null), 25000)),
         ]);
-        const finalUrl = opened && opened.finalUrl ? String(opened.finalUrl) : '';
-        const fh = hostOfUrl(finalUrl), th = hostOfUrl(target);
-        currentSiteByOwner.set(sub, { name: frontAgent.siteNameOfUrl(finalUrl || target) || os.name, url: finalUrl && sameSiteHost(fh, th) ? finalUrl : target, at: Date.now() });
-        if (fh && !sameSiteHost(fh, th)) notes.push('打开「' + os.name + '」了，不过它跳转到了 ' + fh + '，画面在上面。');
-        else if (!ex.text) ex.text = '好，已经在浏览器里打开「' + os.name + '」了，画面在上面。';
-        console.log('[muse] 模型目标打开：' + os.name + ' -> ' + target);
-      } catch (e) { console.warn('[muse] 模型目标打开失败：', e.message); notes.push('浏览器没打开成功，你再说一次试试。'); }
+        const finalUrl = opened && opened.ok !== false && opened.finalUrl ? String(opened.finalUrl) : '';
+        if (!finalUrl) {
+          ex.text = '';
+          notes.push('浏览器没有返回已导航的页面地址，无法确认站点已打开；我没有把目标网址记成当前页面。');
+        } else {
+          const fh = hostOfUrl(finalUrl), th = hostOfUrl(target);
+          currentSiteByOwner.set(sub, { name: frontAgent.siteNameOfUrl(finalUrl) || os.name, url: finalUrl, at: Date.now() });
+          if (fh && !sameSiteHost(fh, th)) notes.push('已收到浏览器导航结果，页面跳转到了 ' + fh + '，画面在上面。');
+          else if (!ex.text) ex.text = '好，已收到浏览器导航结果，打开「' + os.name + '」了，画面在上面。';
+          console.log('[muse] 模型目标导航已确认：' + os.name + ' -> ' + finalUrl);
+        }
+      } catch (e) { ex.text = ''; console.warn('[muse] 模型目标打开失败：', e.message); notes.push('浏览器没打开成功，无法确认目标站点已打开：' + String(e.message || e).slice(0, 120)); }
+    } else if (os.target_url || os.url) {
+      ex.text = '';
+      notes.push('没有可用的站点目标地址，无法确认浏览器已打开。');
     }
   }
   const conv = String(body.convId || body.convKey || '').slice(0, 64);
@@ -6142,7 +6174,7 @@ async function museDispatch(sess, body, rawText, allMessages, museList, model, o
   { // 承诺一致性：答应了却没真派出去，按原话补派；失败换实话
 const lu2=[...(Array.isArray(allMessages)?allMessages:[])].reverse().find((m)=>m&&m.role==='user');
 const userText2=String((lu2&&lu2.content)||'').replace(/^【情绪[:：][^】]*】\s*/,'').trim();
-if(!tasks.length&&!amended.length&&!ex.asking&&!ex.resume.length&&!ex.stop.length&&!ex.approve.length&&!ex.openSite&&frontAgent.isCommitPromise(ex.text)&&userText2.length>=4&&userText2.length<=1500&&!/[?？]\s*$/.test(userText2)&&!frontAgent.isPureChatText(userText2)&&!frontAgent.isConfirmOnly(userText2)){
+if(!tasks.length&&!amended.length&&!ex.resume.length&&!ex.stop.length&&!ex.approve.length&&!ex.openSite&&frontAgent.isCommitPromise(ex.text)&&userText2.length>=4&&userText2.length<=1500&&!/[?？]\s*$/.test(userText2)&&!frontAgent.isPureChatText(userText2)&&!frontAgent.isConfirmOnly(userText2)){
 try{const _pa=frontAgent.resolvePageAction(userText2,(Array.isArray(allMessages)?allMessages:[]).slice(0,-1),currentSiteOf(sess.sub,(Array.isArray(allMessages)?allMessages:[]).slice(0,-1)));const id=await taskEngine.create(sub,{prompt:frontAgent.withContext(_pa&&!_pa.explicit?frontAgent.pageActionPrompt(userText2,_pa.site):userText2,allMessages),title:_pa&&!_pa.explicit?'在'+_pa.site.name+'执行指令':'',type:'normal',schedule:'',model,conv},session,host);tasks.push({id,title:norm(userText2)});console.warn('[muse] 承诺一致性补派：'+userText2.slice(0,60));}
 catch(e){if(e&&e.preflight)blocked.push(e.message);else notes.push('（这件事没能开始：'+(e.statusCode?e.message:'后台任务出错了，请稍后再说一次')+'）');console.warn('[muse] 承诺一致性补派失败：'+e.message);}}}
 if (ex.dropped) notes.push('（一次最多同时开 ' + frontAgent.MAX_SPAWN + ' 件，多出来的 ' + ex.dropped + ' 件你再说一声我接着开）');
@@ -6189,9 +6221,11 @@ if (ex.dropped) notes.push('（一次最多同时开 ' + frontAgent.MAX_SPAWN + 
   if (!tasks.length && !amended.length && !handled && (blocked.length || notes.length) && frontAgent.isCommitPromise(text)) text = '';
   if (blocked.length) text = (tasks.length || amended.length ? text + '\n\n' : '') + blocked.join('\n');   // 对话员已经嘴上答应了，但这件事做不到：那句「好我去做」换成真实原因
   if (notes.length) text = (text + '\n\n' + notes.join('\n')).trim();
-  {   // 结果断言证据校验：对话员说「卡被拒/校验失败/已提交」必须有任务状态证据（memo）支撑，
+  {   // 结果断言证据校验：只接受真实浏览器动作携带的结构化 pageState，不把 memo 当页面证据，
       // 没有就改述为未确认，不许编造后又进历史被当事实复述（2026-12-21 结账页全空却报卡被拒）
-    const evActions = (Array.isArray(museList) ? museList : []).filter((t) => t && t.memo).map((t) => ({ tool: 'browser', out: String(t.memo) }));
+    const reportIds = new Set((Array.isArray(museList) ? museList : []).map((t) => t && t.id).filter(Boolean));
+    for (const m of (Array.isArray(allMessages) ? allMessages : [])) if (m && m.taskReport && m.taskReport.id) reportIds.add(String(m.taskReport.id));
+    const evActions = taskEngine.resultEvidence ? await taskEngine.resultEvidence(sub, [...reportIds]).catch(() => []) : [];
     const v = verifyResultClaim(text, evActions);
     if (v.corrected.length) { console.warn('[muse] 对话员结果断言无证据，已改述：' + v.corrected.join(',')); text = v.text; }
   }
@@ -6284,7 +6318,7 @@ const taskEngine = taskEngineLib.createEngine({
     } catch (_) { /* 租约已经没了 */ }
   },   // 任务结束只释放窗口租约、不关窗口：页面和登录态留着，用户接着说下一句不用重新打开
 });
-const taskRoute = taskEngineLib.createRoute({ engine: taskEngine, getSession, readBody: (r, m) => readBody(r, m), sessionJson: (s) => JSON.stringify(slimSession(s)), report: (sess, n) => museReport(sess, n) });
+const taskRoute = taskEngineLib.createRoute({ engine: taskEngine, getSession, readBody: (r, m) => readBody(r, m), sessionJson: (s) => JSON.stringify(slimSession(s)), report: (sess, n) => museReport(sess, n), signHtml: resignPageMediaHtml });
 const stopJobsOf = (sub) => { for (const j of chatJobs.values()) if (j.owner === sub && !j.done) { j.cb.__aborted = true; foreverJobs.remove(j.id); } };
 const adminHost = {
   listAccounts: async () => allProfiles().map(({ sub, profile }) => {
@@ -6402,7 +6436,7 @@ function profileBrief(sub) {
     http: axios, secret: SESSION_SECRET, keys: KEYS,
     gdClientId: cfg('GDRIVE_CLIENT_ID', '') || GOOGLE_CLIENT_ID, gdClientSecret: cfg('GDRIVE_CLIENT_SECRET', '') || cfg('GOOGLE_CLIENT_SECRET', ''),
     onGdConnected: async (o) => { gdModeCache.delete(String(o)); try { await migrateToDrive(o); } catch (e) { console.warn('[云盘记录] 搬迁失败：' + e.message); } },   // 文件页重新连接云盘后：把本站的聊天记录搬进云盘
-    signMediaHtml: (h, owner) => resignWjHtml(String(h).replace(/\/media-files\/([a-f0-9]{24}\.mp4)(\?[^\s"'<>]*)?/g, (m, n, qs) => { const em = /[?&]e=(\d+)/.exec(qs || ''); if (em && Number(em[1]) >= Date.now() + 5 * 60000) return m; const e = Date.now() + 6 * 3600 * 1000; return '/media-files/' + n + '?e=' + e + '&s=' + mediaSig(n, e); }), owner),   // 文件库里的网页：站内视频地址带上新签名（过期也换）
+    signMediaHtml: resignPageMediaHtml,   // 文件库和任务产物 HTML 共用同一媒体签名续期逻辑
     beforeGdDisconnect: (o) => pullBackFromDrive(o),                                                                                          // 断开前：先把云盘里的聊天记录取回本站
     gdOrigin: cfg('GDRIVE_ORIGIN', ''),   // 可选：回调地址的域名，默认取访问用的域名（例如 https://baili.bond）
   }));

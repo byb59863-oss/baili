@@ -360,6 +360,36 @@ function reviewStepsJson(steps, budget) {
   return j;
 }
 const EMPTY_OBS_RE = /^\s*(\{\s*\}|\[\s*\]|null|undefined|)\s*$/;
+// 结果真实性校验只读取浏览器自身采集的结构化 DOM 状态；绝不把 memo、模型摘要或世界模型散文升级成页面证据。
+function browserPageStateMeta(tool, result) {
+  if (tool !== 'browser') return null;
+  let parsed = result;
+  if (typeof parsed === 'string') {
+    const head = parsed.split('\n\n【页面回复原文')[0];
+    try { parsed = JSON.parse(head); } catch (_) { return null; }
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const raw = parsed.page_state;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const strings = (v) => Array.isArray(v) ? v.filter((x) => typeof x === 'string').slice(0, 8).map((x) => x.slice(0, 200)) : [];
+  return { pageState: {
+    url: typeof raw.url === 'string' ? raw.url.slice(0, 500) : '',
+    title: typeof raw.title === 'string' ? raw.title.slice(0, 200) : '',
+    validationMessages: strings(raw.validationMessages),
+    successMessages: strings(raw.successMessages),
+    invalidFields: Math.max(0, Number(raw.invalidFields) || 0),
+    invalidFieldDetails: Array.isArray(raw.invalidFieldDetails) ? raw.invalidFieldDetails.slice(0, 12).map((f) => ({
+      type: typeof f.type === 'string' ? f.type.slice(0, 24) : '',
+      name: typeof f.name === 'string' ? f.name.slice(0, 80) : '',
+      id: typeof f.id === 'string' ? f.id.slice(0, 80) : '',
+      autocomplete: typeof f.autocomplete === 'string' ? f.autocomplete.slice(0, 80) : '',
+      label: typeof f.label === 'string' ? f.label.slice(0, 100) : '',
+      message: typeof f.message === 'string' ? f.message.slice(0, 160) : '',
+    })) : [],
+    filledFields: Math.max(0, Number(raw.filledFields) || 0),
+    totalFields: Math.max(0, Number(raw.totalFields) || 0),
+  } };
+}
 // 浏览器 url 写 "artifact:文件名.html"（或 artifact:latest）= 打开本轮 generate_html_page 生成的网页。
 // 以前模型想「打开浏览器看看自己写的网页」只有 http(s) 地址可用，而生成的文件只存在聊天里（/pages/… 都是 404），根本没法验收。
 function resolveArtifactUrls(deps, state, args) {
@@ -3061,7 +3091,7 @@ function slimJson(o, depth, opt) {
   if (keys.length > keyN) out._omitted_keys = keys.length - keyN;
   return out;
 }
-const SLIM_PRIORITY = ['ok', 'success', 'error', 'note', 'hint', 'attached', 'name', 'filename', 'title', 'size', 'bytes', 'tag_name', 'version', 'browser_download_url', 'download_url', 'url', 'html_url', 'open_url', 'content_type', 'digest', 'assets', 'items', 'results', 'files', 'id', 'status', 'state', 'message', 'text', 'content', 'next', 'total', 'count', 'created_at', 'updated_at', 'published_at'];
+const SLIM_PRIORITY = ['ok', 'page_state', 'success', 'error', 'note', 'hint', 'attached', 'name', 'filename', 'title', 'size', 'bytes', 'tag_name', 'version', 'browser_download_url', 'download_url', 'url', 'html_url', 'open_url', 'content_type', 'digest', 'assets', 'items', 'results', 'files', 'id', 'status', 'state', 'message', 'text', 'content', 'next', 'total', 'count', 'created_at', 'updated_at', 'published_at'];
 const SLIM_KEEP_URL = new Set(['browser_download_url', 'download_url', 'url', 'html_url', 'open_url', 'previewUrl', 'preview_url']);
 const SLIM_ASSET_KEYS = ['name', 'size', 'browser_download_url', 'content_type', 'download_count', 'digest', 'created_at', 'updated_at'];
 /* 读文件类工具的返回太长时的截法：以前整段 JSON 超过 18000 字，slimJson 会把 text 砍到 1600 字，而返回里的 next 仍写着「已读到 20000」——模型以为读全了，其实只看到 8%。
@@ -4940,7 +4970,7 @@ ${browserSt.installed && state.owner ? '【通用登录态处理链】首次打�
           } else {
             obs = String(out);
             if (TOOL_RESULT.isExplicitFailure(out)) softFail = true;
-            emit('observation', { step, callId: tc.id, tool: name, ok: !softFail, preview: obs.slice(0, OBS_PREVIEW_MAX) });   // 给「执行日志」导出用：以前只留 400 字，看不到手机读屏的完整内容；界面卡片自己只显示前 600 字
+            emit('observation', { step, callId: tc.id, tool: name, ok: !softFail, preview: obs.slice(0, OBS_PREVIEW_MAX), meta: browserPageStateMeta(name, out) || undefined });   // page_state 原样结构化落库，不从执行日志反推证据
             if (PAGE_GATE.htmlArtifacts(state).length) htmlDone = true;
           }
         } catch (e) {
@@ -5171,7 +5201,7 @@ function summarizeSteps(steps) {
   return '已执行：' + steps.map((s) => s.tool + (s.ok ? '✓' : '✗')).join(' → ');
 }
 
-module.exports = { brRunTimed, withLivePaused, VISUAL_FAIL_LIMIT, findRepeatLoop, partGeoReview, repairPartsFor, visualEditCheck, withRefImages, refImagesFor, rememberRefImages, pickRefImagesForPart, askImageQuestion, build3dModelTool, judge3d, parseJudgeJson, captureViews, shotViewVariant, fitContextBudget, contextChars, runParallelSubtasks, shouldSkipCritic, usesRelCoords, REL_COORD_HINT, resolveArtifactUrls, isShowcaseTask, imgDims, stepsForReview, roleModelKey, describeImage, setVisionVerdict, canSeeImages, noSightNote, guardSuccessClaim, toolEffect, capabilityFacts, buildClaimPrompt, parseClaimVerdict, verifyClaims, checkClaimsByCode, runAgent, raceBrowser, reviewStepsJson, buildTools, invalidateToolCache, toolCacheKey: _toolCacheKey, chatOnce, executeTool, compactHistory, summarizeObservation, fitReadObservation, analyzeJsonPage, priorDownload, rememberDownload, parseToolArgs, verifyHtmlRuntime, checkHtmlMedia, createAegntAgent: (deps) => ({ run: (opts) => runAgent(deps, opts) }),
+module.exports = { brRunTimed, withLivePaused, VISUAL_FAIL_LIMIT, findRepeatLoop, partGeoReview, repairPartsFor, visualEditCheck, withRefImages, refImagesFor, rememberRefImages, pickRefImagesForPart, askImageQuestion, build3dModelTool, judge3d, parseJudgeJson, captureViews, shotViewVariant, fitContextBudget, contextChars, runParallelSubtasks, shouldSkipCritic, usesRelCoords, REL_COORD_HINT, resolveArtifactUrls, isShowcaseTask, imgDims, stepsForReview, roleModelKey, describeImage, setVisionVerdict, canSeeImages, noSightNote, guardSuccessClaim, toolEffect, capabilityFacts, buildClaimPrompt, parseClaimVerdict, verifyClaims, checkClaimsByCode, runAgent, raceBrowser, reviewStepsJson, buildTools, invalidateToolCache, toolCacheKey: _toolCacheKey, chatOnce, executeTool, compactHistory, summarizeObservation, fitReadObservation, analyzeJsonPage, priorDownload, rememberDownload, parseToolArgs, verifyHtmlRuntime, checkHtmlMedia, browserPageStateMeta, createAegntAgent: (deps) => ({ run: (opts) => runAgent(deps, opts) }),
   // 【v2.5 新增】验证防线超时熔断包装器（供外部模块使用）
   createFusedVerifiers: () => { try { return require('./stability-patch').createFusedVerifiers(module.exports); } catch (_) { return null; } },
   // 【v2.5 新增】Tool Forge 重试守卫
