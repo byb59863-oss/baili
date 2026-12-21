@@ -63,7 +63,10 @@ function create({ getPool, prefix = 'baili_' }) {
     async chatActive(sub) { return q(`SELECT * FROM ${T.tasks} WHERE user_sub=? AND conv<>'' AND status IN ('queued','running','waiting','confirm') ORDER BY created_at DESC LIMIT 30`, [sub]); },
     /** 从对话派出来、有新结果还没送进对话的任务：做完 / 失败 / 停下来等用户确认 */
     async chatPending(sub) { return q(`SELECT * FROM ${T.tasks} WHERE user_sub=? AND status IN ('done','failed','confirm') AND updated_at>notified_at ORDER BY updated_at ASC LIMIT 10`, [sub]); },
-    async chatRecent(sub, since) { return q(`SELECT * FROM ${T.tasks} WHERE user_sub=? AND conv<>'' AND (status IN ('queued','running','waiting','confirm','paused') OR updated_at>?) ORDER BY created_at DESC LIMIT 12`, [sub, since]); },
+    // 只带还在动的 + 最近动过的可继续任务：所有 paused 不论多久都进清单，会让对话员
+    // 把几天前的旧任务当当前话题、兜底恢复时抓错（2026-12-21 事故）。任务页 list 不受影响，
+    // 用户在任务页点「继续」恢复旧任务的路径照常。
+    async chatRecent(sub, since) { return q(`SELECT * FROM ${T.tasks} WHERE user_sub=? AND conv<>'' AND (status IN ('queued','running','waiting','confirm') OR updated_at>?) ORDER BY created_at DESC LIMIT 12`, [sub, since]); },
     async markNotified(sub, ids) { if (!ids.length) return; await q(`UPDATE ${T.tasks} SET notified_at=? WHERE user_sub=? AND id IN (${marks(ids)})`, [Date.now(), sub].concat(ids)); },
     async listByStatus(list) { return q(`SELECT * FROM ${T.tasks} WHERE status IN (${marks(list)}) ORDER BY updated_at ASC LIMIT 500`, list); },
     /** onlyIf：只有当前状态在这些里面才改（防止暂停之后被收尾中的执行覆盖）。返回有没有改到 */

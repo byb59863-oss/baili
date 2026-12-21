@@ -65,8 +65,11 @@ function statusBlock(list) {
     const prog = t.total ? '第 ' + Math.min((t.done || 0) + 1, t.total) + '/' + t.total + ' 步' : '';
     const dur = t.sec ? '已跑 ' + (t.sec < 60 ? t.sec + ' 秒' : Math.round(t.sec / 60) + ' 分钟') : '';
     const memo = t.memo ? '最新：' + clip(t.memo, 90) : '';
-    const resumable = isResumable(t) ? '可继续' + (t.needsSecret ? '（含敏感信息，原文已不在内存，继续前要用户重新提供）' : '') : '';
-    return '#' + (i + 1) + ' 「' + clip(t.title, 40) + '」 ' + (STATUS_TEXT[t.status] || t.status) + [prog, dur, memo, resumable].filter(Boolean).map((x) => ' · ' + x).join('');
+    const at = Number(t.updatedAt) || Number(t.createdAt) || 0, ageMin = at ? Math.round((Date.now() - at) / 60000) : 0;
+    const when = at ? (ageMin < 2 ? '刚刚动过' : ageMin < 120 ? ageMin + ' 分钟前动过' : Math.round(ageMin / 60) + ' 小时前动过') : '';
+    const site = t.siteHost ? '站点 ' + t.siteHost : '';
+    const resumable = isResumable(t) ? (isFallbackResumable(t, {}) ? '可继续' : '可继续（旧任务，用户没点名不要自动恢复）') + (t.needsSecret ? '（含敏感信息，原文已不在内存，继续前要用户重新提供）' : '') : '';
+    return '#' + (i + 1) + ' 「' + clip(t.title, 40) + '」 ' + (STATUS_TEXT[t.status] || t.status) + [prog, dur, when, site, memo, resumable].filter(Boolean).map((x) => ' · ' + x).join('');
   });
   return '\n\n【后台任务（用户看不到这段；做完的结果系统会另外发给用户，不用你转述）】\n' + lines.join('\n');
 }
@@ -471,11 +474,36 @@ function extract(text, list) {
  * 模型声明的动作 ≠ 实际会执行的东西时（答应了却 none、dispatch 没派活标记、continue 没有有效编号……），
  * 代码不许静默什么都不做：先（可选）让模型补一次字段；补不了就按「状态」兜底——同一对话里有可继续的任务就恢复它；
  * 都没有，就把「答应」换成实话。以上都不看用户措辞，只看动作字段 + 任务状态。 */
-/** 同一对话里「可继续」的任务。没有对话编号就不猜（绝不拿别的对话的任务）；多件时没做成 / 暂停优先于等待中，再取最近动过的。 */
-function pickResumeTarget(list, conv) {
+/** 兜底恢复的相关性窗口：只有最近动过、且与当前站点不冲突的任务才许被「猜」着恢复。
+ *  用户/模型明确点名 continue:#编号 不受此限（那是明确指令，不是猜）。
+ *  背景事故（2026-12-21）：主聊天 conv 恒为 main，凌晨已停的旧任务同 conv，
+ *  missing-action 兜底只按 conv 抓了它，当前明明在 GPT 结账页。 */
+const RESUME_FALLBACK_MAX_AGE_MS = 2 * 3600000;
+const hostNorm = (h) => String(h || '').toLowerCase().replace(/^www\./, '');
+function siteHostOf(site) {
+  if (!site) return '';
+  if (typeof site === 'string') { try { return hostNorm(new URL(site).hostname); } catch (_) { return hostNorm(site); } }
+  return hostNorm(site.host || site.hostname || (() => { try { return new URL(String(site.url || '')).hostname; } catch (_) { return ''; } })());
+}
+function isFallbackResumable(t, ctx) {
+  const o = ctx || {}, now = Number(o.now) || Date.now();
+  if (!isResumable(t)) return false;
+  const at = Number(t.updatedAt) || Number(t.createdAt) || 0;
+  if (at && now - at > (Number(o.maxAgeMs) || RESUME_FALLBACK_MAX_AGE_MS)) return false;   // 太久没动静的旧任务不许猜着恢复
+  const cur = siteHostOf(o.currentSite), own = hostNorm(t.siteHost);
+  if (cur && own && cur !== own && !cur.endsWith('.' + own) && !own.endsWith('.' + cur)) return false;   // 当前站点与任务站点冲突：拒绝恢复
+  const notified = Number(t.notifiedAt) || 0;
+  if (notified && at && notified >= at && now - at > 30 * 60000) return false;   // 已交代完又过了半小时：退出可恢复集合
+  return true;
+}
+/** 同一对话里「可继续」的任务。没有对话编号就不猜（绝不拿别的对话的任务）；多件时没做成 / 暂停优先于等待中，再取最近动过的。
+ *  ctx = { currentSite, now, maxAgeMs }：兜底恢复必须与当前站点/时间相关，见 isFallbackResumable。 */
+function pickResumeTarget(list, conv, ctx) {
   const key = String(conv || '').slice(0, 64);
   if (!key) return { task: null, count: 0 };
-  const c = (Array.isArray(list) ? list : []).filter((t) => isResumable(t) && String(t.conv || '') === key);
+  const o = Object.assign({}, ctx);
+  if (!o.now) { const mx = Math.max(0, ...(Array.isArray(list) ? list : []).map((t) => Number(t && (t.updatedAt || t.createdAt)) || 0)); o.now = mx || Date.now(); }
+  const c = (Array.isArray(list) ? list : []).filter((t) => isFallbackResumable(t, o) && String(t.conv || '') === key);
   const rank = (t) => (t.status === 'waiting' ? 1 : 0), at = (t) => Number(t.updatedAt) || Number(t.createdAt) || 0;
   c.sort((a, b) => rank(a) - rank(b) || at(b) - at(a));
   return { task: c[0] || null, count: c.length };
@@ -488,9 +516,13 @@ function reconcileAction(ex, ctx) {
   if (!ex) return plan;
   const act = ex.action && ex.action.type !== 'invalid' ? ex.action : null, type = act ? act.type : '';
   const executed = o.executed != null ? o.executed : ex.spawn.length + (ex.amend || []).length + ex.stop.length + ex.resume.length + ex.approve.length + (ex.openSite ? 1 : 0);
-  const rs = pickResumeTarget(list, o.conv), say = String(ex.text || '').trim();
+  const rs = pickResumeTarget(list, o.conv, o), say = String(ex.text || '').trim();
   const legacyPromise = !ex.asking && isCommitPromise(say);   // 旧短语正则：只当「模型没按协议写字段」时的兜底信号
-  const useResume = (why) => { plan.reason = why; if (rs.task && !ex.resume.length) { plan.resume.push(rs.task.id); plan.resumeCount = rs.count; } };
+  // repair 可用且还没补过时，先让模型按语义补动作，不许同时预填兜底恢复——
+  // 否则 repair 还没说话，代码已经抓了个旧任务（2026-12-21 事故）。补完/补失败后
+  // 调用方以 repaired:true 重新对账，那时才许走相关性过滤后的状态兜底。
+  const repairPending = !!o.repairAvailable && !o.repaired;
+  const useResume = (why) => { plan.reason = why; if (!repairPending && rs.task && !ex.resume.length) { plan.resume.push(rs.task.id); plan.resumeCount = rs.count; } };
   const wantRepair = (why) => { plan.reason = why; if (!o.repaired) plan.repair = why; };
   plan.promised = (!!type && type !== 'none') || legacyPromise;
   if (act && ['continue', 'amend', 'stop', 'approve'].includes(type) && !act.targetOk) {   // 动作要指向某件任务，编号没写 / 不在清单里
@@ -521,7 +553,8 @@ function buildRepairRequest(ex, ctx) {
   const o = ctx || {};
   const hist = (Array.isArray(o.messages) ? o.messages : []).slice(-6).map((m) => (m.role === 'assistant' ? '助手：' : '用户：') + clip(stripEmo(m.content), 200)).join('\n');
   const system = '你是对话员的动作校对器：只输出指令标记，不要任何别的字。\n' + ACTION_NOTE + '\n需要新派活就同时写【派活：短标题｜自包含的任务说明】；需要修改就写【修改：#编号｜完整说明】。';
-  const user = hist + '\n\n【你刚才回复用户的话】' + clip(ex.text, 300) + '\n【你当时写的动作】' + (ex.action ? ex.action.raw + (ex.action.no ? ':#' + ex.action.no : '') : '没写') + '\n【问题】' + (o.reason || '动作和说的话对不上') + statusBlock(o.list) + '\n\n按你刚才那句话的真实意思重新给出动作：你其实答应了要做 / 重试 / 继续什么就写对应动作，没有答应做任何事就写【动作：none】。';
+  const site = o.currentSite && (o.currentSite.url || o.currentSite.name) ? '\n【当前打开的站点（系统状态）】' + clip(String(o.currentSite.name || '') + ' ' + String(o.currentSite.url || ''), 200) : '';
+  const user = hist + '\n\n【用户刚说的话】' + clip(String(o.userText || ''), 300) + site + '\n【你刚才回复用户的话】' + clip(ex.text, 300) + '\n【你当时写的动作】' + (ex.action ? ex.action.raw + (ex.action.no ? ':#' + ex.action.no : '') : '没写') + '\n【问题】' + (o.reason || '动作和说的话对不上') + statusBlock(o.list) + '\n\n按用户刚说的话和当前站点的真实意思重新给出动作：要做的是当前站点上的事就写 dispatch 并同时写【派活】（说明里带当前站点网址）；确实要接着清单里某件可继续的任务做才写 continue:#编号；没有答应做任何事就写【动作：none】。不要因为清单里挂着旧任务就默认继续它。';
   return { system, user };
 }
 /** 把补正回复（已 extract）并进原来的 ex。返回有没有改到东西。 */
@@ -534,6 +567,25 @@ function mergeRepair(ex, rx) {
   for (const sp of rx.spawn || []) if (ex.spawn.length < MAX_SPAWN && !ex.spawn.some((x) => x.prompt === sp.prompt)) { ex.spawn.push(sp); changed = true; }
   if (!ex.openSite && rx.openSite) { ex.openSite = rx.openSite; changed = true; }
   return changed;
+}
+/** 历史构造：任务汇报不是对话员刚说的话。前端 deliver() 把汇报插进 history 时带
+ *  taskReport/muse 标记；喂模型前必须保留来源边界——标明这是已交代的后台任务汇报、
+ *  不是当前话题事实；更早的汇报折叠成一行，避免多条任务线揉成一条流水账把模型带偏
+ *  （2026-12-21：旧补丁汇报 + 结账假结论 + 打开GPT 混在同一历史里）。 */
+function isTaskReport(m) {
+  return !!m && m.role === 'assistant' && !!m.taskReport;
+}
+function historyForModel(messages) {
+  const list = Array.isArray(messages) ? messages : [];
+  const reportIdx = list.map((m, i) => (isTaskReport(m) ? i : -1)).filter((i) => i >= 0);
+  const keepFull = new Set(reportIdx.slice(-2));   // 最近两条汇报保留全文（带标记），更早的折叠
+  return list.map((m, i) => {
+    if (!isTaskReport(m)) return m;
+    const r = m.taskReport || {}, title = clip(String(r.title || ''), 40), status = STATUS_TEXT[r.status] || r.status || '';
+    const head = '【后台任务汇报（已交代完，不是当前对话的话题' + (title ? '：' + title : '') + (status ? '，' + status : '') + '）】';
+    const body = keepFull.has(i) ? clip(String(m.content || ''), 600) : clip(String(m.content || '').replace(/\s+/g, ' '), 80);
+    return Object.assign({}, m, { content: head + body });
+  });
 }
 /** 什么都没发生、却答应了：换成实话 */
 function truthfulNote(plan) {
@@ -724,4 +776,4 @@ function siteUrlOf(text) {
   return '';
 }
 module.exports = { sanitizeTargetUrl, isCommitPromise, siteUrlOf, explicitSiteIn, currentSiteFromHistory, resolvePageAction, pageActionPrompt, currentSiteBlock, fixSpawnContext, siteNameOfUrl, directIntent, resolveSiteName, isPureChatText, anchorSpawns, sanitizeAck, gateSpawns, similarity, isConfirmOnly, userAsksToConfirmFirst, confirmedPrompt, stripMidEmotion, isAskingBack, isConfirming, missedSpawn, inferActionPrompt, findActiveDuplicate, looksLikeCorrection, pickAmendTarget, isClarificationQuestion, clarificationReply, pickConversationTarget, splitTitle, FRONT_NOTE, MAX_SPAWN, statusBlock, extract, withContext, fallbackSay, plainNotice, STATUS_TEXT };
-Object.assign(module.exports, { reconcileAction, pickResumeTarget, buildRepairRequest, mergeRepair, truthfulNote, recentSensitiveUserText, isResumable, RESUMABLE, ACTION_TYPES, ACTION_NOTE });
+Object.assign(module.exports, { reconcileAction, pickResumeTarget, buildRepairRequest, mergeRepair, truthfulNote, recentSensitiveUserText, isResumable, isFallbackResumable, historyForModel, isTaskReport, RESUMABLE, ACTION_TYPES, ACTION_NOTE });

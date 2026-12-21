@@ -992,9 +992,14 @@ function createEngine({ store, runModel, now = Date.now, maxRunning = 3, perUser
     },
     /** 前台对话员的「后台任务」清单：还在动的 + 最近 30 分钟内有动静的 */
     async chatBrief(sub) {
-      const rows = await store.chatRecent(sub, now() - 30 * 60000), byTask = new Map();
+      const rows = await store.chatRecent(sub, now() - 2 * 3600000), byTask = new Map();
       for (const x of await store.stepSummary(rows.map((t) => t.id))) { if (!byTask.has(x.task_id)) byTask.set(x.task_id, []); byTask.get(x.task_id).push(x); }
-      return rows.map((t) => { const v = view(t, byTask.get(t.id) || [], extra(t)); return { id: v.id, conv: v.conv, title: v.title, status: v.status, memo: v.memo, done: v.done, total: v.total, sec: v.sec, createdAt: v.createdAt, updatedAt: v.updatedAt, resumable: RESUMABLE.includes(t.status), needsSecret: RESUMABLE.includes(t.status) && secretMissing(t) }; });
+      return rows.map((t) => {
+        const v = view(t, byTask.get(t.id) || [], extra(t));
+        // 任务的目标站点（结构化字段，供兜底恢复与当前站点做代码校验，不靠标题猜话题）
+        const um = String(t.prompt || '').match(/https?:\/\/([a-z0-9.-]+)/i);
+        return { id: v.id, conv: v.conv, title: v.title, status: v.status, memo: v.memo, done: v.done, total: v.total, sec: v.sec, createdAt: v.createdAt, updatedAt: v.updatedAt, notifiedAt: Number(t.notified_at) || 0, siteHost: um ? um[1].toLowerCase().replace(/^www\./, '') : '', resumable: RESUMABLE.includes(t.status), needsSecret: RESUMABLE.includes(t.status) && secretMissing(t) };
+      });
     },
     async markNotified(sub, ids) { const mine = []; for (const id of ids.slice(0, 20)) { const t = await store.get(String(id)); if (t && t.user_sub === sub) mine.push(t.id); } await store.markNotified(sub, mine); return mine; },
     /** 任务页每 1~2 秒来取一次：只有用量，数据来自刚落库的值 + 还没落库的那几秒 */

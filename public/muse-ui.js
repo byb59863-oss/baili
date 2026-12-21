@@ -151,7 +151,7 @@
     try {
       applyReply(data, { custom: ui.custom }, [], true, { noSpeak: true });
       const last = history[history.length - 1];
-      if (last && last.role === 'assistant') { last.muse = [n.id]; try { save(); } catch (_) { /* 本地存不了不影响显示 */ } }   // 记下这条消息属于哪个任务（刷新后还认得）
+      if (last && last.role === 'assistant') { last.muse = [n.id]; last.taskReport = { id: n.id, title: String(n.title || ''), status: n.status || '', at: n.updatedAt || Date.now() }; try { save(); } catch (_) { /* 本地存不了不影响显示 */ } }   // 记下这是任务汇报（来源标记随历史发给服务器，模型不会把它当当前对话事实）
     } catch (e) { console.warn('[muse] 送结果失败：', e); S.delivered.delete(n.id + ':' + n.updatedAt); return; }
     markNotified([n.id]);
   }

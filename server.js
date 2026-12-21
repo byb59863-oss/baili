@@ -56,6 +56,7 @@ const foreverJobs = require('./core/forever-jobs');
 const taskStore = require('./task/store');
 const taskEngineLib = require('./task/engine');
 const frontAgent = require('./chat/front-agent');   // 对话员：聊天 + 派活给后台执行员（Muse 式分工）
+const { verifyResultClaim } = require('./task/result-evidence');   // 结果断言证据校验：无页面/任务证据不得断言校验失败/已提交
 const currentSiteByOwner = new Map();   // owner -> {name,url,at}：刚打开的站点（结构化状态）
 function currentSiteOf(owner, history) {
   try { const ls = aegntLive.byOwner(String(owner)); const u = ls && (ls.url || (ls.page && ls.page.url && ls.page.url())); if (u && /^https?:/i.test(u) && !/bing\.com\/search/i.test(u)) return { name: frontAgent.siteNameOfUrl(u), url: u }; } catch (_) {}
@@ -3349,15 +3350,17 @@ async function handleChatCore(body) {
   const tag = _tagSeed
     ? 'baili-file-' + crypto.createHash('sha256').update(String((getSession(body.__req) || {}).sub || '') + '|' + _tagSeed).digest('hex').slice(0, 8)
     : newFileTag();
-  const allMessages = (Array.isArray(body.messages) ? body.messages.slice(-CHAT_HISTORY_MSGS) : []).map((m) => {
+  const allMessages = frontAgent.historyForModel((Array.isArray(body.messages) ? body.messages.slice(-CHAT_HISTORY_MSGS) : []).map((m) => {
     const role = m && m.role === 'assistant' ? 'assistant' : 'user';
     const rawContent = String((m && m.content) == null ? '' : m.content);
     const msg = { role, content: role === 'assistant' ? stripThinkLeak(rawContent) : rawContent, images: validImages(m && m.images), files: [] };
+    // 任务汇报的来源标记不能在这里被丢弃：丢了模型就把旧任务汇报当自己刚说的话/当前事实
+    if (role === 'assistant' && m && m.taskReport && typeof m.taskReport === 'object') msg.taskReport = { id: String(m.taskReport.id || '').slice(0, 40), title: String(m.taskReport.title || '').slice(0, 80), status: String(m.taskReport.status || '').slice(0, 20), at: Number(m.taskReport.at) || 0 };
     if (role === 'assistant' && Array.isArray(m.files)) {
       msg.files = m.files.slice(0, 10).map((f) => ({ name: cleanFileName(f && f.name), content: f && typeof f.content === 'string' ? f.content : null }));
     }
     return msg;
-  });
+  }));
   const custom = body.custom !== false; // 定制模式：缺省为开（兼容旧前端）
   const search = false;  // 联网搜索按钮已删：由模型自己用工具决定要不要搜，不再由前端开关控制
   const voice = body.voice === true;    // 语音对话：回复会被直接读出来，要口语化、简短
@@ -3874,7 +3877,13 @@ async function handleChatCore(body) {
   // 对话员的指令（派活 / 停止 / 继续 / 同意）：解析、执行，把标记从回复里拿掉
   let museTasks = [];
   if (museFront && res) {
-    const md = await museDispatch(sess, body, stripThinkLeak(String(res.content || '')), allMessages, museList, String(body.model || 'auto'));
+    // repair 必须真传：以前没传第 7 个参数，missing-action 时只能走状态兜底抓旧任务（2026-12-21 事故）
+    const md = await museDispatch(sess, body, stripThinkLeak(String(res.content || '')), allMessages, museList, String(body.model || 'auto'), {
+      repair: async ({ system, user }) => {
+        const r = await runModel(used, system, [{ role: 'user', content: user, images: [], files: [] }], { deep: false, search: false });
+        return String((r && r.content) || '');
+      },
+    });
     res = Object.assign({}, res, { content: md.text }); museTasks = md.tasks;
   }
 
@@ -6067,11 +6076,12 @@ async function museDispatch(sess, body, rawText, allMessages, museList, model, o
   let plan = { promised: false, reason: '' };
   {   // 动作字段对账：模型最后一行声明的【动作：…】和实际会执行的对不上（答应了却 none / dispatch 没派活标记 / continue 没有效编号）时，不许静默什么都不做
     const lu3 = [...(Array.isArray(allMessages) ? allMessages : [])].reverse().find((m) => m && m.role === 'user');
-    const rctx = { list: museList, conv, userText: String((lu3 && lu3.content) || '').replace(/^【情绪[:：][^】]*】\s*/, '').trim(), dropped: gateDropped };
+    const curSite3 = currentSiteOf(sess.sub, (Array.isArray(allMessages) ? allMessages : []).slice(0, -1));
+    const rctx = { list: museList, conv, userText: String((lu3 && lu3.content) || '').replace(/^【情绪[:：][^】]*】\s*/, '').trim(), dropped: gateDropped, currentSite: curSite3, now: Date.now(), repairAvailable: !!(opts && typeof opts.repair === 'function') };
     plan = frontAgent.reconcileAction(ex, rctx);
-    if (plan.repair && opts && typeof opts.repair === 'function') {   // 可选：让前台模型按语义补一次动作字段（不靠词表）；补回来的指令照样过派活关口
+    if (plan.repair && opts && typeof opts.repair === 'function') {   // 让前台模型按语义补一次动作字段（不靠词表）；补回来的指令照样过派活关口
       try {
-        const fixed = await opts.repair(frontAgent.buildRepairRequest(ex, { list: museList, messages: allMessages, reason: plan.repair }));
+        const fixed = await opts.repair(frontAgent.buildRepairRequest(ex, { list: museList, messages: allMessages, reason: plan.repair, currentSite: curSite3, userText: rctx.userText }));
         if (fixed && frontAgent.mergeRepair(ex, frontAgent.extract(String(fixed), museList))) {
           const hist3 = (Array.isArray(allMessages) ? allMessages : []).slice(0, -1);
           gateDropped = frontAgent.gateSpawns(ex, { list: museList, conv, userText: rctx.userText, history: hist3, currentSite: currentSiteOf(sess.sub, hist3) }).dropped;
@@ -6149,6 +6159,12 @@ if (ex.dropped) notes.push('（一次最多同时开 ' + frontAgent.MAX_SPAWN + 
   if (!tasks.length && !amended.length && !handled && (blocked.length || notes.length) && frontAgent.isCommitPromise(text)) text = '';
   if (blocked.length) text = (tasks.length || amended.length ? text + '\n\n' : '') + blocked.join('\n');   // 对话员已经嘴上答应了，但这件事做不到：那句「好我去做」换成真实原因
   if (notes.length) text = (text + '\n\n' + notes.join('\n')).trim();
+  {   // 结果断言证据校验：对话员说「卡被拒/校验失败/已提交」必须有任务状态证据（memo）支撑，
+      // 没有就改述为未确认，不许编造后又进历史被当事实复述（2026-12-21 结账页全空却报卡被拒）
+    const evActions = (Array.isArray(museList) ? museList : []).filter((t) => t && t.memo).map((t) => ({ tool: 'browser', out: String(t.memo) }));
+    const v = verifyResultClaim(text, evActions);
+    if (v.corrected.length) { console.warn('[muse] 对话员结果断言无证据，已改述：' + v.corrected.join(',')); text = v.text; }
+  }
   return { text, tasks };
 }
 /** 后台任务有结果了：用用户设的人设口吻写一两句话（交付物以卡片附在消息下面）。模型出错就用任务摘要兜底，不会卡住结果送达 */

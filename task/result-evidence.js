@@ -2,7 +2,7 @@
 /* 结果真实性：任务结果声称「页面校验失败 / 已提交」时，必须有页面证据（page_state/actionLog）支撑。
  * 无证据不得断言：结构化比对结果文本与最后的页面证据，不一致改述为未确认。
  * 背景事故：卡还没填完、没点提交，模型却报「校验失败换卡」。 */
-const VALIDATION_CLAIM = /(校验失败|验证失败|校验未通过|验证未通过|卡号不完整|卡号无效|卡号错误|支付失败|付款失败|被银行拒绝|被拒绝|declined|invalid card|card (?:was )?declined)/i;
+const VALIDATION_CLAIM = /(校验失败|验证失败|校验未通过|验证未通过|校验没过|验证没过|卡号不完整|卡号无效|卡号错误|支付失败|付款失败|被银行拒绝|被拒绝|被[^，。；]{0,10}拒了|换了(?:新)?卡|declined|invalid card|card (?:was )?declined)/i;
 const SUBMIT_CLAIM = /(已提交|提交成功|已付款|付款成功|支付成功|已支付|下单成功|订单已提交|已完成支付)/;
 const VALIDATION_EVIDENCE = /(validationMessages"\s*:\s*\[\s*"|invalidFields"\s*:\s*[1-9]|"valid"\s*:\s*false|卡号不完整|卡号无效|校验失败|验证失败|支付失败|付款失败|declined|invalid card)/i;
 const SUBMIT_EVIDENCE = /(支付成功|付款成功|提交成功|下单成功|订单号|order (?:id|number|confirmed)|payment (?:successful|complete)|thank you for your (?:order|payment))/i;
