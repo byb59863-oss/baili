@@ -154,6 +154,8 @@ function nextRun(schedule, now) {
  * 判据在建任务时按原话确定性生成、存进 goal 列并写进执行提示；满足即停。
  * type=goal 的用户判据仍走原来的核对轮；自动判据不额外调模型核对（步骤完成+交付验收已把关），
  * 免得为核对再烧一轮、甚至核对员自己重做一遍。 */
+const cleanTaskImages = (a) => (Array.isArray(a) ? a : []).filter((u) => typeof u === 'string' && /^\/chat-images\/[a-f0-9]{24}\.(png|jpg|webp|gif)$/.test(u)).slice(0, 3);
+const parseTaskImages = (t) => { try { return cleanTaskImages(JSON.parse((t && t.images) || '[]')); } catch (_) { return []; } };
 function deriveCompletion(prompt) {
   const t = String(prompt || '');
   if (/(下载|安装包|apk|ipa|exe|msi|dmg|zip|pdf|epub|电子书)/i.test(t) && DELIVERY_INTENT_RE.test(t)) {
@@ -566,7 +568,7 @@ function createEngine({ store, runModel, now = Date.now, maxRunning = 3, perUser
     if (preopen && opts.stepIdx !== undefined && !preopenedTasks.has(task.id)) { preopenedTasks.add(task.id); if (preopenedTasks.size > 500) preopenedTasks.clear(); try { Promise.resolve(preopen(task, (type, d) => liveEvent(task, ctl, type, d || {}, save))).catch(() => {}); } catch (_) { /* 预开失败就走原来的路 */ } }
     try {
       const out = await runModel(task, {
-        prompt: opts.prompt, noTools: !!opts.noTools, taskId: String(task.id || ''), aborted: () => ctl.stop, signal: ctl.abortController ? ctl.abortController.signal : undefined,
+        prompt: opts.prompt, images: parseTaskImages(task), noTools: !!opts.noTools, taskId: String(task.id || ''), aborted: () => ctl.stop, signal: ctl.abortController ? ctl.abortController.signal : undefined,
         onEvent: (type, d) => {
           if (type === 'tokens') addTokens(d || {});
           // 进度和动作详情在同一分支处理，避免前面的 working/note 分支先消费事件，导致动作日志永远是空的。
@@ -895,7 +897,7 @@ function createEngine({ store, runModel, now = Date.now, maxRunning = 3, perUser
       if (CORE_REDACT.redact(prompt) !== prompt) volatilePrompts.set(id, prompt);   // 原文只留内存供本次执行，落库打码
       await store.insert({ id, user_sub: sub, title: input.title ? clip(CORE_REDACT.redact(String(input.title)).replace(/\s+/g, ' '), 20) : shortTitle(prompt), prompt: CORE_REDACT.redact(prompt), type, goal: CORE_REDACT.redact(goal), schedule,
         status: schedule ? 'waiting' : 'queued', memo: schedule ? '等到时间开始' : '排队中', ask_before: 0, auto_resume: input.autoResume === false ? 0 : 1,
-        model: String(input.model || '').slice(0, 100), conv: String(input.conv || '').slice(0, 64), internal: input.internal === true ? 1 : 0, session, host: String(host || '').slice(0, 190), next_run_at: schedule ? nextRun(schedule, at) : 0, created_at: at, updated_at: at });
+        model: String(input.model || '').slice(0, 100), conv: String(input.conv || '').slice(0, 64), internal: input.internal === true ? 1 : 0, images: JSON.stringify(cleanTaskImages(input.images)), session, host: String(host || '').slice(0, 190), next_run_at: schedule ? nextRun(schedule, at) : 0, created_at: at, updated_at: at });
       await store.log(id, '任务已创建');
       kick();
       return id;
@@ -1110,6 +1112,8 @@ function createEngine({ store, runModel, now = Date.now, maxRunning = 3, perUser
       const wasPaused = t.status === 'paused';
       const restart = input.restart === true;  // 只有用户明确要求从头开始 / 全部重做时才重置计划
       const patch = { prompt, rounds: 0, errors: 0, quick_resumes: 0, phase: '', memo: wasPaused ? '已按你的补充更新，保持暂停' : '已按你的补充更新，接着当前进度继续' };
+      const newImgs = cleanTaskImages(input.images);
+      if (newImgs.length) patch.images = JSON.stringify(newImgs);   // 追问带近图时同步更新；没带图不清空原任务的图（resume 续跑仍带）
       if (input.title) patch.title = clip(CORE_REDACT.redact(String(input.title)).replace(/\s+/g, ' '), 20);
       // 先停住旧执行；工具动作可能已生效，必须等它退出后再重置当前步骤状态。
       await store.update(t.id, { status: 'paused' }, ['queued', 'running', 'waiting', 'confirm', 'failed']);
@@ -1219,4 +1223,4 @@ function createRoute({ engine, getSession, readBody, sessionJson, report, signHt
   };
 }
 
-module.exports = { RESUMABLE, looksRedacted, createEngine, createRoute, nextRun, shortTitle, parseMarker, parsePlan, shapePlan, EXTERNAL_RE, deliveryStatus, taskFileAtts, stepPrompt, shouldInlineTaskFiles, stepHasProgress, maxAttemptsForStep, serverCleanupEvidence, completionEvidence };
+module.exports = { cleanTaskImages, parseTaskImages, RESUMABLE, looksRedacted, createEngine, createRoute, nextRun, shortTitle, parseMarker, parsePlan, shapePlan, EXTERNAL_RE, deliveryStatus, taskFileAtts, stepPrompt, shouldInlineTaskFiles, stepHasProgress, maxAttemptsForStep, serverCleanupEvidence, completionEvidence };

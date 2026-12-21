@@ -171,7 +171,7 @@ function createChatToolLoop(env) {
     const smsPlug = require('../files/smsplugin');
     if (smsPlug.has(ctx.owner)) tools.push(smsPlug.toolDef);   // 装了短信插件的人才带这个工具
     const upMem = imgMemPeek(String(ctx.owner || ''));
-    const state = { chat: true, signal: ctx.signal || null, prevImage: (upMem && upMem.result) || '', owner: ctx.owner, developer: !!ctx.developer, liveView: ctx.liveView || null, taskSlot: Number(ctx.taskSlot) || 0, leaseTaskSlot: typeof ctx.leaseTaskSlot === 'function' ? ctx.leaseTaskSlot : null, shouldStop: typeof ctx.aborted === 'function' ? ctx.aborted : null, artifacts: [], uploads: (upMem && Array.isArray(upMem.upload) ? upMem.upload.slice() : []), steps: [], repairedOnce: new Set(), attachments: [], failStreak: {}, banned: new Set(), retried: false };
+    const state = { chat: true, signal: ctx.signal || null, prevImage: (upMem && upMem.result) || '', owner: ctx.owner, developer: !!ctx.developer, liveView: ctx.liveView || null, taskSlot: Number(ctx.taskSlot) || 0, leaseTaskSlot: typeof ctx.leaseTaskSlot === 'function' ? ctx.leaseTaskSlot : null, shouldStop: typeof ctx.aborted === 'function' ? ctx.aborted : null, artifacts: [], uploads: (upMem && Array.isArray(upMem.upload) && upMem.upload.length ? upMem.upload.slice() : (Array.isArray(ctx.uploadRefs) ? ctx.uploadRefs.slice() : [])), steps: [], repairedOnce: new Set(), attachments: [], failStreak: {}, banned: new Set(), retried: false };
     let sysTools = sys;
     if (smsPlug.has(ctx.owner)) {
       const devs = smsPlug.view(ctx.owner).filter((d) => d.connected);
@@ -179,7 +179,7 @@ function createChatToolLoop(env) {
       sysTools += '\n\n【短信插件已安装】用户手机装了短信插件并已连接' + (nums.length ? '，本机号码是 ' + nums.join('、') : '') + '。你能用 sms_data 工具读他手机收到的短信：问最近短信就 action=list，问验证码就 action=latest_code，问号码就直接答上面这个。绝对不要说看不到短信、不知道号码——先调 sms_data 再回答。短信只在服务器留30分钟，查不到就如实说最近30分钟没有新短信。';
     }
     let dynTools = '';   // 每轮都变的块（档案目录/图片状态/能力清单/保险库/发送账本/意图/经验/计划）：拼到最后一条 user 末尾，不进 system 前缀
-  if (ctx && ctx._liveReleased) dynTools += '\n\n【用户刚把浏览器交还给你】之前停在验证码 / 人机验证页面，那是你请用户接管的。现在请你自己继续：先截图看清当前页面，能点的就点（图片题就仔细看图、一格一格点，再点「验证」）；确实过不去，再用 handoff 请用户接管，并说明你已经试了什么，不要原样重复上一次的 handoff。';
+  if (ctx && ctx._liveReleased) dynTools += '\n\n【用户刚把浏览器交还给你】先截图确认当前页面。如果网站人机验证仍然存在，不要识图作答、点击图块、拖动滑块或提交；再次 handoff 请用户亲自完成并点击交还。只有确认人机验证已经消失后，才能继续原任务。普通短信 OTP 登录码不属于图形人机验证，可按用户授权的 phone_fill / sms_code 流程处理。';
     // 对话档案：先把「前面发生过什么」的目录放进系统提示，再开新的一轮记录；给模型 recall_conversation 工具按需读取细节
     let mem = null, turnNo = 0;
     try {
@@ -257,7 +257,15 @@ function createChatToolLoop(env) {
     // 按任务裁剪工具（目标任务 / 断点续做不裁）；员工用的 teamTools 在上面已经复制，不受影响
     const deferred = (!goal && !ctx.resume) ? TOOL_DEFER.apply(tools, [ctx.userText].concat(messages.slice(-6).map((m) => (typeof m.content === 'string' ? m.content.slice(0, 600) : ''))).join('\n')) : null;
     if (deferred) dynTools += '\n\n【暂未加载的工具】' + deferred.names.join('、') + '：要用时先调用 load_tools 取回（它们仍属于你的能力范围）。';
-    const msgs = [{ role: 'system', content: sysTools }].concat(messages.map((m) => ({ role: m.role, content: m.content })));
+    // 历史消息自带的图片不能在这里丢掉：近图追问时图挂在发图那条 user 消息上（data URL / https 才直发；
+    // /chat-images/ 短链接由 server.js 转成 directImages 附到最后一条，这里跳过避免给模型无效地址）
+    const msgs = [{ role: 'system', content: sysTools }].concat(messages.map((m) => {
+      const imgs = (Array.isArray(m.images) ? m.images : []).filter((u) => /^(data:image\/|https?:\/\/)/.test(String(u || '')));
+      if (m.role === 'user' && imgs.length && !(ctx.directImages && ctx.directImages.length)) {
+        return { role: 'user', content: [{ type: 'text', text: String(m.content || '') || '请看图片' }].concat(imgs.slice(0, 3).map((u) => ({ type: 'image_url', image_url: { url: u } }))) };
+      }
+      return { role: m.role, content: m.content };
+    }));
     if (dynTools) {   // 动态块拼到最后一条 user 末尾：system+历史前缀跨轮不变，前缀缓存可命中
       for (let i = msgs.length - 1; i >= 1; i--) {
         if (msgs[i].role === 'user' && typeof msgs[i].content === 'string') { msgs[i] = Object.assign({}, msgs[i], { content: msgs[i].content + dynTools }); break; }

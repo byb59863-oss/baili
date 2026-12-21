@@ -1767,7 +1767,7 @@ ui.search = false;
 function saveUI() { try { localStorage.setItem(UI_STORE, JSON.stringify(ui)); } catch (e) {} }
 // ---- 音色（通义 TTS）：id 要和 server 的 voice 参数一致；加音色就在这里加一行 ----
 const VOICES = [
-  { id: 'qwen:YOUR_VOICE_ID',   engine: 'qwen', voice: 'YOUR_VOICE_ID',   name: '白清岚',   desc: '默认音色' },
+  { id: 'qwen:baiqinglan_v3.1',   engine: 'qwen', voice: 'baiqinglan_v3.1',   name: '白清岚',   desc: '默认音色' },
   { id: 'qwen:anyuqing_v3.1',     engine: 'qwen', voice: 'anyuqing_v3.1',     name: '安语晴',   desc: '甜妹音' },
   { id: 'qwen:longanlingxi_v3.1', engine: 'qwen', voice: 'longanlingxi_v3.1', name: '龙安灵希', desc: '可爱甜美音' },
   { id: 'qwen:anruorou_v3.1',     engine: 'qwen', voice: 'anruorou_v3.1',     name: '安若柔',   desc: '气声音' },
@@ -4356,7 +4356,9 @@ function buildMessages(custom) {
   const list = history.filter((m) => (m.custom !== false) === custom);
   const keep = recentFileMsgs(list);
   let lastImg = -1;
-  list.forEach((m, i) => { if (m.imgs && m.imgs.length) lastImg = i; }); // 只有最近一次发的图片继续带在上下文里
+  // imgs 只在本次页面内存里；刷新后靠 atts.url 的 /chat-images/ 短链接重建（服务器转 data URL 给模型）
+  const imgsOf = (m) => (m.imgs && m.imgs.length) ? m.imgs : (m.atts || []).filter((a) => a.kind === 'image' && /^\/chat-images\/[a-f0-9]{24}\.(png|jpg|webp|gif)$/.test(String(a.url || ''))).map((a) => a.url);
+  list.forEach((m, i) => { if (m.role !== 'assistant' && imgsOf(m).length) lastImg = i; }); // 只有最近一次发的图片继续带在上下文里
   if (lastImg >= 0 && list.slice(lastImg + 1).filter((m) => m.role === 'user').length > IMG_FOLLOWUPS) lastImg = -1;
   const built = list.map((m, i) => {
     if (m.role !== 'assistant') {
@@ -4366,7 +4368,7 @@ function buildMessages(custom) {
         c += (c ? '\n\n' : '') + blk;
       }
       const out = { role: 'user' };
-      if (i === lastImg) out.images = m.imgs;
+      if (i === lastImg) out.images = imgsOf(m);
       else {
         const names = (m.atts || []).filter((a) => a.kind === 'image').map((a) => a.name);
         if (names.length) c += (c ? '\n' : '') + '（这条附带的图片：' + names.join('、') + '，图片已不在上下文里）';

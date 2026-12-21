@@ -81,6 +81,7 @@ const CHAT_TOOL_FACTS = `
 【工具说明（事实，不是流程要求）】
 你和 Baili Aegnt 智能体共用同一套工具，通过函数调用使用，参数见各工具的定义。用户只是聊天、提问、讨论、问上文时直接回答；用户明确下命令就动手做，做不到再如实说明原因。
 - browser：真实 Chrome。一次调用里可以带多个 actions；写 url 会重新打开页面（已填的表单会丢），不写 url = 接着操作当前页面。截图会自动发给用户。单次 wait 最多 60 秒、一次调用总上限约 85 秒；回复一结束你就什么都做不了，所以要等某个时间或内容出现，必须在工具里真的等。
+  · 普通网页操作失败时最多尝试 5 次不同策略：重新读取 screenshot / elements、等待页面稳定、改用可见文字或备用选择器、滚动到目标后再试，并核对结果；不要原样盲目重复。后台对可重复的读取、等待、填值及普通按钮点击也会有限重试。支付、购买、删除、提交、发送、短信码等不可逆动作不自动重复；CAPTCHA 需要人工接管，不属于普通操作重试。
   · 关闭有三种，别混：关整个浏览器 = actions=[{"type":"close"}]；关某个网站/网页但保留浏览器（如「关闭欧易不要关浏览器」）= actions=[{"type":"close_page"}]（不写 url，窗口和登录态保留）；关多标签页里的一个 = close_tab。「关闭」不是「打开」，网站名是被关的对象；用户话里的「不要/别」必须遵守。
   · 切手机/电脑尺寸：actions=[{"type":"viewport","mode":"mobile"或"desktop"}]（不写 url，保留当前网页）。
   · 传文件：{"type":"upload","selector":"文件框或按钮的选择器","source":"upload|generated|library|url|screenshot"}：upload=用户上传的图，generated=刚用 generate_image 生成的图，library=文件库，screenshot=浏览器自己截的图（先用 {"type":"screenshot","label":"起个名"} 或 full_page=true 拍一张，再用 "name":"同一个名" 指定它；不写 name 取最近一张主动截的）。浏览器没法操作系统的选择文件窗口，所以用 upload 动作。不要编造图片网址，读不到就换办法或如实告诉用户。

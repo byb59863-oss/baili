@@ -121,7 +121,7 @@ const { USERS_DIR, ACCESS_FILE, OWNER_MEMORY_FILE, dbStore, cloneJson, dbJson, n
   legacySaveUserDataSync, legacySaveAccessDataSync, legacySaveOwnerNotesSync, legacySaveLessonsSync, loadUserDataSync, loadAccessDataSync, storageGetOwnerNotesSync, storageGetLessonsSync, readJsonFileSync } = require('./core/db-helpers');   // 搬到 core/db-helpers.js
 const { CTL_PROMPT, extractCtl, stripThinkLeak, newFileTag, cleanFileName, looksLikeEmptyPromise, FORCE_DELIVER_NOTE, unfinishedCode, CONTINUE_NOTE, mergeContinuation, extractFiles } = require('./chat/chat-text');   // 搬到 chat/chat-text.js
 const { anthropicMessages, readEcloudStream } = require('./chat/model-callers');   // 搬到 chat/model-callers.js
-const { WEB_IMG_DIR, WEB_IMG_INDEX_FILE, WEB_IMG_MIME, imgRatioOf, DATA_IMG_RE, parseWanxPh, WEBIMG_SEND_RE, WEBIMG_NOT_RE, webImagesFromHistory, webImageToDataUrl, webImageData, imgMemGet, IMG_DIRECTOR_SYS, IMG_DIRECTOR_AUTO_RULE, IMG_AUTO_DRAW_RE, IMG_AUTO_FOLLOW_RE, imgMemPeek, isWebEditTurn, wantsBrowserForward, wantsImageFlow, IMG_PROMPT_RULES, wantsPageBuild, CHAT_IMG_DIR, CHAT_IMG_KEEP_MS, CHAT_IMG_MIME, attachSavedImages, requestedImageCount, dedupeAttachments } = require('./chat/chat-image-helpers');   // 搬到 chat/chat-image-helpers.js
+const { WEB_IMG_DIR, WEB_IMG_INDEX_FILE, WEB_IMG_MIME, imgRatioOf, DATA_IMG_RE, parseWanxPh, WEBIMG_SEND_RE, WEBIMG_NOT_RE, webImagesFromHistory, webImageToDataUrl, webImageData, imgMemGet, IMG_DIRECTOR_SYS, IMG_DIRECTOR_AUTO_RULE, IMG_AUTO_DRAW_RE, IMG_AUTO_FOLLOW_RE, imgMemPeek, isWebEditTurn, wantsBrowserForward, wantsImageFlow, IMG_PROMPT_RULES, wantsPageBuild, CHAT_IMG_DIR, CHAT_IMG_KEEP_MS, CHAT_IMG_MIME, attachSavedImages, saveChatImage, requestedImageCount, dedupeAttachments } = require('./chat/chat-image-helpers');   // 搬到 chat/chat-image-helpers.js
 const { liveViewOf, buildChatToolFacts } = require('./chat/chat-tool-helpers');   // 搬到 chat/chat-tool-helpers.js
 const { AEGNT_DATASETS, AEGNT_SUPPORTED_INTERVALS, AEGNT_MAX_TASKS, safeAegntToolName, loadGeneratedAegntTools, allAegntToolMeta, withAegntToolLock, normalizeAegntInterval, aegntIntervalLabel, withTimeout, fetchPublicTextPage, AEGNT_CODE_HOST_METHODS, aegntResultsForClient, aegntHeaders, BINANCE_FAPI_HOSTS, axiosProxyConf, mapLimit, median, klineRows, summarizeKlines, aegntRequirements, toolSupportsRequirements, isHtmlContentTask, htmlTaskNeedsExternalData, guessHtmlFilename, extractHtmlFromModel, isWeakGenericHtmlTool, isWeakVideoFetchTool, extractUrlsFromPrompt, isUrlAnalyzeTask, parseJsonObject, normalizeAegntPlan, aegntMissingCapabilities, deterministicSummary, looksLikeRawJson, AEGNT_STOP, AEGNT_ACTIVE, aegntFixStale } = require('./aegnt/aegnt-helpers');   // 搬到 aegnt/aegnt-helpers.js
 
@@ -1296,8 +1296,10 @@ async function attachBalance(out, provider) {
 }
 
 const validImages = (a) => (Array.isArray(a) ? a : [])
-  .filter((u) => typeof u === 'string' && /^data:image\/(png|jpeg|webp|gif);base64,/.test(u))
+  .filter((u) => typeof u === 'string' && (/^data:image\/(png|jpeg|webp|gif);base64,/.test(u) || /^\/chat-images\/[a-f0-9]{24}\.(png|jpg|webp|gif)$/.test(u)))
   .slice(0, 5);
+// 短链接转 data URL 给模型；文件已过期就丢弃这张，不让整轮聊天报错
+const imageUrlForModel = (u) => { try { return localImageToDataUrl(u); } catch (_) { return ''; } };
 
 function toKimiMessages(messages) {
   return messages.map((m) => {
@@ -1305,7 +1307,7 @@ function toKimiMessages(messages) {
       return {
         role: 'user',
         content: [
-          ...m.images.map((url) => ({ type: 'image_url', image_url: { url } })),
+          ...m.images.map(imageUrlForModel).filter(Boolean).map((url) => ({ type: 'image_url', image_url: { url } })),
           { type: 'text', text: m.content || '请看图片' },
         ],
       };
@@ -1545,7 +1547,7 @@ function toDeepSeekMessages(messages) {
   const out = messages.slice().reverse().map((m) => {
     if (m.role === 'user' && Array.isArray(m.images) && m.images.length && budget > 0) {
       const imgs = m.images.slice(0, budget); budget -= imgs.length;
-      return { role: 'user', content: [...imgs.map((url) => ({ type: 'image_url', image_url: { url } })), { type: 'text', text: m.content || '请看图片' }] };
+      return { role: 'user', content: [...imgs.map(imageUrlForModel).filter(Boolean).map((url) => ({ type: 'image_url', image_url: { url } })), { type: 'text', text: m.content || '请看图片' }] };
     }
     return { role: m.role, content: m.content };
   });
@@ -1580,7 +1582,7 @@ function openAiContentForBailian(messages) {
       role: m.role,
       content: [
         { type: 'text', text: String(m.content || '') },
-        ...images.slice(0, 8).map((url) => ({ type: 'image_url', image_url: { url: String(url) } })),
+        ...images.slice(0, 8).map(imageUrlForModel).filter(Boolean).map((url) => ({ type: 'image_url', image_url: { url: String(url) } })),
       ],
     };
   });
@@ -3377,7 +3379,9 @@ async function handleChatCore(body) {
   const allMessages = frontAgent.historyForModel((Array.isArray(body.messages) ? body.messages.slice(-CHAT_HISTORY_MSGS) : []).map((m) => {
     const role = m && m.role === 'assistant' ? 'assistant' : 'user';
     const rawContent = String((m && m.content) == null ? '' : m.content);
-    const msg = { role, content: role === 'assistant' ? stripThinkLeak(rawContent) : rawContent, images: validImages(m && m.images), files: [] };
+    let _imgs = validImages(m && m.images);
+    if (role === 'user' && !_imgs.length && m && Array.isArray(m.atts)) _imgs = validImages(m.atts.filter((a) => a && a.kind === 'image').map((a) => a.url));   // 刷新后 imgs 没了，靠 atts.url 短链接重建
+    const msg = { role, content: role === 'assistant' ? stripThinkLeak(rawContent) : rawContent, images: _imgs, files: [] };
     // 任务汇报的来源标记不能在这里被丢弃：丢了模型就把旧任务汇报当自己刚说的话/当前事实
     if (role === 'assistant' && m && m.taskReport && typeof m.taskReport === 'object') msg.taskReport = { id: String(m.taskReport.id || '').slice(0, 40), title: String(m.taskReport.title || '').slice(0, 80), status: String(m.taskReport.status || '').slice(0, 20), at: Number(m.taskReport.at) || 0 };
     if (role === 'assistant' && Array.isArray(m.files)) {
@@ -3409,15 +3413,25 @@ async function handleChatCore(body) {
   // 开发者反而被迫走对话员派活全链并全灭）（yt-dlp，最高画质不转码），把结果告诉模型，由模型用人设口吻回复
   try {
     const lastU = allMessages.length ? allMessages[allMessages.length - 1] : null;
-    if (lastU && lastU.role === 'user' && !hasImagesEarly(allMessages)) {
+    if (lastU && lastU.role === 'user' && !body.__taskStep) {   // 历史里有图不再禁用下载钩子（以前发过图后下载链接被派成任务绕圈）；任务执行员自己的调用不走钩子
       const txt = lastU.content;
       const um = txt.match(/https?:\/\/[A-Za-z0-9\-._~:\/?#@!$&*+=%]+/);   // 只取 ASCII 链接字符，链接后面直接跟中文也不会被带进去
       if (um) um[0] = um[0].replace(/[.,;:!?]+$/, '');
       const askProgress = /(下好了吗|下载好了吗|下完了吗|下载进度|(视频|下载).{0,6}(好了吗|进度|下好))/.test(txt) && !um;   // 不再匹配单独的「好了吗/进度/链接呢」：玩游戏聊天时常说，会被误当成问下载进度
+      // 没贴链接只说「下载啊 / 下载现在页面这个视频」：先找已开窗口里的视频页，再用最近一次下载的原链接重试，绝不让用户重发链接
+      let dlUrl = um && um[0];
+      const wantDl = !um && txt.length < 60 && /(下载|下下来|保存).{0,12}(视频|这个|现在|页面|它|啊|吧|给我)?/.test(txt) && !askProgress;
+      if (wantDl && sess) {
+        try {
+          const pages = aegntLive.listByOwner(String(sess.sub)).map((x) => aegntLive.sessionUrl(x)).filter((u) => u && VIDEO.classifyVideoUrl(u).ok);
+          if (pages.length) dlUrl = pages[pages.length - 1];
+        } catch (_) { /* 查不到窗口就用最近下载记录 */ }
+        if (!dlUrl) { const lat = VIDEO.latest && VIDEO.latest(String(sess.sub)); if (lat && lat.url && lat.state !== 'done') dlUrl = lat.url; }
+      }
       if (!um && /(抖音.{0,6}(登录|登陆|扫码))|((登录|登陆|扫码).{0,6}抖音)/.test(txt)) {
         const origin2 = 'https://' + String((body.__req && body.__req.headers && body.__req.headers.host) || 'baili.bond').replace(/:(443|80)$/, '');
         lastU.content = txt + '\n\n【系统提示（用户看不到）：' + (access.developer ? '抖音登录要在专用页面扫码完成：请让用户打开 ' + origin2 + '/api/douyin/login （页面会显示二维码，用手机抖音 App 扫码/刷脸确认，登录状态会一直保留）。链接原样输出。你自己不能截图或扫码，不要假装能。' : '抖音登录只有开发者账号能操作，请如实告诉用户。') + '】';
-      } else if (((um && !isFileDownloadLink(um[0]) && /(下载|下一下|下下来|保存|扒|download|save)/i.test(txt)) || askProgress)) {
+      } else if (((dlUrl && !isFileDownloadLink(dlUrl) && /(下载|下一下|下下来|保存|扒|download|save)/i.test(txt)) || askProgress)) {
         const owner = sess ? String(sess.sub) : '';
         const origin = 'https://' + String((body.__req && body.__req.headers && body.__req.headers.host) || 'baili.bond').replace(/:(443|80)$/, '');
         let note;
@@ -3428,7 +3442,7 @@ async function handleChatCore(body) {
         else if (!VIDEO.status().installed) note = '服务器还没安装 yt-dlp，暂时不能下载。请如实告诉用户，并让管理员安装。';
         else {
           if (!askProgress && access.developer && !DOUYIN.isLoggedIn()) { try { await DOUYIN.importCookies(aegntCookies.cookiesFor(owner)); } catch (_) { /* [P0] 故意忽略：Cookie导入失败不影响下载 */ } }   // 下载前：把导入过的抖音 Cookie 同步成下载用的登录态
-          const r = askProgress ? (VIDEO.latest(owner) || { ok: false, error: '没有找到你最近的下载任务' }) : JSON.parse(await VIDEO.run('download_video', { url: um[0], container: /mp4/i.test(txt) ? 'mp4' : 'mkv', audio_only: /(只要音频|仅音频|提取音频|音频)/.test(txt) && !/视频/.test(txt) }, owner, (() => { const lv = liveViewOf(body.liveView); return lv ? { owner, developer: !!access.developer, view: lv, emit: chatEmit } : null; })()));
+          const r = askProgress ? (VIDEO.latest(owner) || { ok: false, error: '没有找到你最近的下载任务' }) : JSON.parse(await VIDEO.run('download_video', { url: dlUrl, container: /mp4/i.test(txt) ? 'mp4' : 'mkv', audio_only: /(只要音频|仅音频|提取音频|音频)/.test(txt) && !/视频/.test(txt) }, owner, { owner, developer: !!access.developer, view: liveViewOf(body.liveView) || { w: 390, h: 844 }, emit: chatEmit }));   // live 恒传：已开抖音窗口优先复用抓取，没窗口也能开
           // 确定性直达：下好直接带可播放卡片、失败直接说原因、还在下就登记完成回调自动发主聊天。
           // 以前只把结果塞给模型让它贴链接，超 60 秒还没下完就让用户问进度，下完也没人发（2026-12-18 mo 实证）。
           const dlDeliver = require('./chat/download-deliver');
@@ -3587,21 +3601,25 @@ async function handleChatCore(body) {
       }
     }
   } catch (e) { console.warn('确定性直达钩子出错，放行原流程：', e.message); }
-  // 只看"这一条"有没有带图：之前几轮发过图，但这次只是文字，就用原来选的文本模型（Flash 等），不再被拖去看图模型
+  // 近图：最近一条带图 user 消息在 3 句追问内（与前端 IMG_FOLLOWUPS 对齐），追问纯文字轮图仍有效。
+  // 以前只看最后一条，追问轮 _upImgs=[]、历史图全剥、还走纯问答快速通道，模型当然说看不到图。
   const lastUserMsg = [...allMessages].reverse().find((m) => m.role === 'user');
   const lastHasImgs = !!(lastUserMsg && lastUserMsg.images && lastUserMsg.images.length);
+  const nearImg = frontAgent.nearImages(allMessages);
+  const nearHasImgs = !!nearImg;
   // 带图 + 要求登录网站 / 设头像：以前带图就关掉所有工具，只剩一个看图模型在空谈。现在把图存在服务器上，走带工具的普通模型，由 set_avatar source=upload 使用
-  const uploadToolMode = lastHasImgs && unified;   // 有权限：带图也走带工具的模型。图先存在服务器上；怎么识图，等选定模型后再决定（见 runOne）：所选模型能看图就直接给它，看不了才由看图模型（能力从高到低）描述成文字
-  const _upImgs = uploadToolMode ? lastUserMsg.images.slice(0, 3) : [];
-  if (uploadToolMode) imgMemGet(String(sess.sub)).upload = _upImgs;
+  const uploadToolMode = nearHasImgs && unified;   // 有权限：带图也走带工具的模型。图先存在服务器上；怎么识图，等选定模型后再决定（见 runOne）：所选模型能看图就直接给它，看不了才由看图模型（能力从高到低）描述成文字
+  const _upImgs = uploadToolMode ? nearImg.images.slice(0, 3) : [];
+  if (uploadToolMode && sess) imgMemGet(String(sess.sub)).upload = _upImgs;
+  if (nearHasImgs) console.log('[vision] 近图 ' + nearImg.images.length + ' 张（发图后第 ' + nearImg.followups + ' 句' + (nearImg.isLast ? '，本条带图' : '，追问轮回退到发图消息') + '）');
   let _imgFactsP = null;   // 只有所选模型看不了图时才会调用（同一轮只描述一次）
   const imgFactsText = () => _imgFactsP || (_imgFactsP = (async () => {
     console.log('[vision] 所选聊天模型看不了图，改由看图模型（能力从高到低）描述成文字（' + _upImgs.length + ' 张）');
     const descs = await describeUploadedImages(_upImgs);
-    return '\n\n【用户这条消息带了 ' + _upImgs.length + ' 张图】图已保存在服务器上，你看不到原图；视觉模型对每张图的描述如下（不是用户写的话，只是图的内容）：\n'
+    return '\n\n【用户' + (nearImg && !nearImg.isLast ? '最近一条带图消息（就在上面几句里，当前是追问）带了 ' : '这条消息带了 ') + _upImgs.length + ' 张图】图已保存在服务器上，你看不到原图；视觉模型对每张图的描述如下（不是用户写的话，只是图的内容）：\n'
       + descs.map((d, i) => '图' + (i + 1) + '：' + d).join('\n');
   })());
-  const hasImages = lastHasImgs && !uploadToolMode;
+  const hasImages = nearHasImgs && !uploadToolMode;
   const needKimi = hasImages; // 只有发图片才需要能看图的模型；联网搜索不再换模型
   if (String(body.model || '') === 'muse') {
     if (!access.developer) throw Object.assign(new Error('muse 入口只有开发者账号能用'), { statusCode: 403 });
@@ -3712,7 +3730,12 @@ async function handleChatCore(body) {
   const textPart = async () => {
   const messages = allMessages.map((m) => (m.role === 'assistant' && /<baili-file-[a-f0-9]+-edit/.test(String(m.content || '')) ? Object.assign({}, m, { content: String(m.content).replace(/<baili-file-[a-f0-9]+-edit[\s\S]*?(?:<\/baili-file-[a-f0-9]+(?:-edit)?>|$)/g, '（此处一条文件改动没有应用成功，作废，文件没有变化）') }) : m))
     .map((m) => (m.files.length ? Object.assign({}, m, { content: withFiles(m, tag) }) : m))
-    .map((m) => (!hasImages && m.images && m.images.length ? Object.assign({}, m, { images: [] }) : m));   // 这次没走看图模型：历史里的旧图不再发给模型（有权限的账号，图的内容已作为文字描述给了模型）
+    .map((m, i) => {
+      if (!m.images || !m.images.length) return m;
+      // 有近图且走看图模型：只保留发图那条的图（短链接转 data URL），更早的旧图剥掉；无近图才全剥
+      if (hasImages && nearImg && i === nearImg.index) return Object.assign({}, m, { images: m.images.map(imageUrlForModel).filter(Boolean) });
+      return Object.assign({}, m, { images: [] });
+    });
   // 联网搜索和下面拼提示词并行跑，不额外占时间
   const searchP = search ? quickSearch(messages, voice) : null;
 
@@ -3721,7 +3744,7 @@ async function handleChatCore(body) {
   try {
     const _lu0 = [...allMessages].reverse().find((m) => m.role === 'user');
     const _q0 = aegntIntent.quick(String((_lu0 && _lu0.content) || ''));
-    chitchatOnly = !!(_q0 && _q0.kind === 'chitchat') && !_upImgs.length && !hasImages && !(_lu0 && _lu0.images && _lu0.images.length);
+    chitchatOnly = !!(_q0 && _q0.kind === 'chitchat') && !nearHasImgs && !_upImgs.length && !hasImages && !(_lu0 && _lu0.images && _lu0.images.length);
   } catch (_) { /* [P0] 故意忽略：判断失败就按原来的完整流程 */ }
   // 有 VPN 授权的账号提到自己的 VPN / 客户端：对话员不带 VPN 工具（模型会直接拒绝），这一轮走带工具的流程
   let vpnAsk = false;
@@ -3742,7 +3765,7 @@ async function handleChatCore(body) {
   let plainQa = false;
   try {
     const _lu1 = [...allMessages].reverse().find((m) => m.role === 'user');
-    plainQa = !search && !vpnAsk && !smsAsk && !chitchatOnly && !deep && !fileTools0(allMessages) && !body.__taskStep && !_upImgs.length && !hasImages && !(_lu1 && _lu1.images && _lu1.images.length) && isPlainQuestion(String((_lu1 && _lu1.content) || ''));
+    plainQa = !search && !vpnAsk && !smsAsk && !chitchatOnly && !deep && !fileTools0(allMessages) && !body.__taskStep && !nearHasImgs && !_upImgs.length && !hasImages && !(_lu1 && _lu1.images && _lu1.images.length) && isPlainQuestion(String((_lu1 && _lu1.content) || ''));
   } catch (_) { /* 判断失败就走完整流程 */ }
   if (plainQa) {
     chitchatOnly = true;
@@ -3751,7 +3774,7 @@ async function handleChatCore(body) {
   }
   // 对话员模式（Muse 式）：有 Agent 权限的账号，对话里不再直接跑工具循环 / 显示执行日志——这一轮只做一次快速的对话回复，动手的事派给后台执行员（任务引擎，断点存档、重启自动继续），做完再把结果发回对话。
   // 带图 / 文件包 / 语音 / 任务自己的调用仍走原来的完整流程。MUSE_MODE=0 整体关掉。
-  const museFront = MUSE_MODE && unified && !vpnAsk && !smsAsk && !voice && !body.__taskStep && !body.__noTools && !body.__forever && !_upImgs.length && !hasImages
+  const museFront = MUSE_MODE && unified && !vpnAsk && !smsAsk && !voice && !body.__taskStep && !body.__noTools && !body.__forever && !nearHasImgs && !_upImgs.length && !hasImages
     && !allMessages.some((m) => m.role === 'user' && chatfiles.idsInText(m.content).length);
   let museList = [];
   if (museFront) {
@@ -3818,7 +3841,7 @@ async function handleChatCore(body) {
     if (_upImgs.length) {   // 带图：先看所选模型能不能看图
       let see = false;
       if (chatToolsOn && !fileTools && chatToolsAvailable(k)) { try { await ensureVisionFor([k]); } catch (_) { /* [P0] 故意忽略：视觉能力检测失败按默认判断 */ } see = modelCanSee(k); }
-      if (see) { directImgs = _upImgs.map(localImageToDataUrl); console.log('[vision] 所选模型 ' + (MODELS[k].label || k) + ' 能看图：图片直接发给它，不再另外识图'); }
+      if (see) { directImgs = _upImgs.map(imageUrlForModel).filter(Boolean); console.log('[vision] 所选模型 ' + (MODELS[k].label || k) + ' 能看图：图片直接发给它，不再另外识图（' + directImgs.length + ' 张' + (nearImg && !nearImg.isLast ? '，追问轮近图' : '') + '）'); if (!directImgs.length) sx2 += await imgFactsText(); }
       else sx2 += await imgFactsText();
     }
     if (access.developer && sess && !fileTools) { const c = await consoleShortcut(lastUserText); if (c) { usedChatTools = true; return c; } }
@@ -6034,6 +6057,10 @@ async function museDispatch(sess, body, rawText, allMessages, museList, model, o
     if (ex.openSite && ex.openSite.composite) ex.spawn = ex.spawn.map((sp) => Object.assign({}, sp, { prompt: wrapPage(sp.prompt).slice(0, 4000) }));
   }
   const sub = String(sess.sub), tasks = [], notes = [];
+  // 派活带图：近图转成短链接存进任务（data URL 先存盘），执行员每轮 body 带 images；amend/resume 同步
+  const _near = frontAgent.nearImages(allMessages);
+  const taskImages = _near ? _near.images.map((u) => (/^\/chat-images\//.test(u) ? u : saveChatImage(u))).filter(Boolean) : [];
+  if (taskImages.length) console.log('[vision] 派活带图 ' + taskImages.length + ' 张（短链接存任务）');
   // 模型语义给目标、代码校验执行：【打开：名称｜URL】→ 校验 URL 合理+可达后直接开浏览器推画面。
   // 模型没给 URL / URL 不可达时才走注册表/.com猜测/搜索兜底（resolveSiteName）。
   if (ex.openSite) {
@@ -6089,7 +6116,7 @@ async function museDispatch(sess, body, rawText, allMessages, museList, model, o
     const clarification = frontAgent.clarificationReply(allMessages);
     const target = clarification ? frontAgent.pickConversationTarget(museList, conv, Date.now()) : null;
     if (target) {
-      ex.amend.push({ id: target.id, note: clarification });
+      ex.amend.push({ id: target.id, note: clarification });   // images 由下面 amend 统一带 taskImages
       ex.spawn.length = 0;
       console.warn('[muse] 用户补充了刚才追问的任务参数，已并回同一对话任务：' + String(target.title).slice(0, 40));
     }
@@ -6138,7 +6165,7 @@ async function museDispatch(sess, body, rawText, allMessages, museList, model, o
   const amended = [];
   for (const am of ex.amend) {
     try {
-      await taskEngine.amend(sub, am.id, { prompt: am.prompt ? frontAgent.withContext(am.prompt, allMessages) : '', note: am.note || '', title: am.title || '' }, session, host);
+      await taskEngine.amend(sub, am.id, { prompt: am.prompt ? frontAgent.withContext(am.prompt, allMessages) : '', note: am.note || '', title: am.title || '', images: taskImages }, session, host);
       amended.push(am.id); tasks.push({ id: am.id, title: am.title || (museList.find((t) => t.id === am.id) || {}).title || '', amended: true });
     } catch (e) {
       if (e.statusCode === 409 && am.prompt) ex.spawn.push({ prompt: am.prompt, title: am.title || '', type: 'normal', schedule: '' });   // 那件已经结束了：当成新活做
@@ -6155,7 +6182,7 @@ async function museDispatch(sess, body, rawText, allMessages, museList, model, o
       continue;
     }
     try {
-      const id = await taskEngine.create(sub, { prompt: frontAgent.withContext(sp.prompt, allMessages), title: sp.title, type: sp.type, schedule: sp.schedule, model, conv }, session, host);
+      const id = await taskEngine.create(sub, { prompt: frontAgent.withContext(sp.prompt, allMessages), title: sp.title, type: sp.type, schedule: sp.schedule, model, conv, images: taskImages }, session, host);
       tasks.push({ id, title: sp.title || norm(sp.prompt) });
     } catch (e) {
       if (e && e.preflight) { blocked.push(e.message); console.warn('[muse] 预检拦下，没派任务（' + e.preflight + '）：' + String(sp.title || sp.prompt).slice(0, 40)); continue; }
@@ -6166,7 +6193,7 @@ async function museDispatch(sess, body, rawText, allMessages, museList, model, o
 const lu2=[...(Array.isArray(allMessages)?allMessages:[])].reverse().find((m)=>m&&m.role==='user');
 const userText2=String((lu2&&lu2.content)||'').replace(/^【情绪[:：][^】]*】\s*/,'').trim();
 if(!tasks.length&&!amended.length&&!ex.resume.length&&!ex.stop.length&&!ex.approve.length&&!ex.openSite&&frontAgent.isCommitPromise(ex.text)&&userText2.length>=4&&userText2.length<=1500&&!/[?？]\s*$/.test(userText2)&&!frontAgent.isPureChatText(userText2)&&!frontAgent.isConfirmOnly(userText2)){
-try{const _pa=frontAgent.resolvePageAction(userText2,(Array.isArray(allMessages)?allMessages:[]).slice(0,-1),currentSiteOf(sess.sub,(Array.isArray(allMessages)?allMessages:[]).slice(0,-1)));const id=await taskEngine.create(sub,{prompt:frontAgent.withContext(_pa&&!_pa.explicit?frontAgent.pageActionPrompt(userText2,_pa.site):userText2,allMessages),title:_pa&&!_pa.explicit?'在'+_pa.site.name+'执行指令':'',type:'normal',schedule:'',model,conv},session,host);tasks.push({id,title:norm(userText2)});console.warn('[muse] 承诺一致性补派：'+userText2.slice(0,60));}
+try{const _pa=frontAgent.resolvePageAction(userText2,(Array.isArray(allMessages)?allMessages:[]).slice(0,-1),currentSiteOf(sess.sub,(Array.isArray(allMessages)?allMessages:[]).slice(0,-1)));const id=await taskEngine.create(sub,{prompt:frontAgent.withContext(_pa&&!_pa.explicit?frontAgent.pageActionPrompt(userText2,_pa.site):userText2,allMessages),title:_pa&&!_pa.explicit?'在'+_pa.site.name+'执行指令':'',type:'normal',schedule:'',model,conv,images:taskImages},session,host);tasks.push({id,title:norm(userText2)});console.warn('[muse] 承诺一致性补派：'+userText2.slice(0,60));}
 catch(e){if(e&&e.preflight)blocked.push(e.message);else notes.push('（这件事没能开始：'+(e.statusCode?e.message:'后台任务出错了，请稍后再说一次')+'）');console.warn('[muse] 承诺一致性补派失败：'+e.message);}}}
 if (ex.dropped) notes.push('（一次最多同时开 ' + frontAgent.MAX_SPAWN + ' 件，多出来的 ' + ex.dropped + ' 件你再说一声我接着开）');
   let handled = 0;
@@ -6180,7 +6207,7 @@ if (ex.dropped) notes.push('（一次最多同时开 ' + frontAgent.MAX_SPAWN + 
           const info = await taskEngine.resumeInfo(sub, id);
           // 停在 confirm 等答复 + 用户给了实质答复：走 amend 把答复写进说明续跑，不走 approve/resume
           if (info.status === 'confirm' && replyNote0 && !frontAgent.isConfirmOnly(replyNote0)) {
-            await taskEngine.amend(sub, id, { note: replyNote0.slice(0, 1500) }, session, host);
+            await taskEngine.amend(sub, id, { note: replyNote0.slice(0, 1500), images: taskImages }, session, host);
             handled++; console.warn('[muse] 用户答复已写进任务说明并续跑：' + label + ' ← ' + replyNote0.slice(0, 40));
             continue;
           }
@@ -6196,7 +6223,7 @@ if (ex.dropped) notes.push('（一次最多同时开 ' + frontAgent.MAX_SPAWN + 
         const replyNote = replyNote0;
         const targetTask = museList.find((t) => t.id === id);
         if (replyNote && !frontAgent.isConfirmOnly(replyNote) && targetTask && ['confirm', 'failed', 'paused', 'waiting'].includes(targetTask.status)) {
-          await taskEngine.amend(sub, id, { note: replyNote.slice(0, 1500) }, session, host);
+          await taskEngine.amend(sub, id, { note: replyNote.slice(0, 1500), images: taskImages }, session, host);
           handled++; console.warn('[muse] 用户答复已写进任务说明并续跑：' + label + ' ← ' + replyNote.slice(0, 40));
           continue;
         }
@@ -6260,7 +6287,7 @@ async function runTaskModel(task, o) {
   return uk.als.run({ userKey: String(sess.sub), developer }, async () => {   // 和网页请求一样：用这个账号自己的模型 Key、走同样的限额
     if (!developer) policy.check(String(sess.sub), 'route:/api/chat/stream');
     dailyHit(fakeReq, 'chat');
-    const body = { messages: [{ role: 'user', content: o.prompt }], custom: false, model: task.model || 'auto', __req: fakeReq, __taskStep: true, __taskId: String(task.id || ''), __noTools: o.noTools, __emit: o.onEvent };
+    const body = { messages: [{ role: 'user', content: o.prompt, images: Array.isArray(o.images) ? o.images : [] }], custom: false, model: task.model || 'auto', __req: fakeReq, __taskStep: true, __taskId: String(task.id || ''), __noTools: o.noTools, __emit: o.onEvent };   // 执行员 body 带图：handleChat 近图逻辑直接发给模型
     Object.defineProperty(body, '__signal', { value: o.signal || null, enumerable: false });
     Object.defineProperty(body, '__aborted', { get: o.aborted, enumerable: false });
     const out = attachSavedImages(body, await handleChat(body), sess);

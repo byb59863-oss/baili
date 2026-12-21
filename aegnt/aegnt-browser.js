@@ -21,8 +21,8 @@ let LIVE = null;
 try { LIVE = require('./aegnt-live'); } catch (_) { LIVE = null; }
 let COOKIES = null;
 try { COOKIES = require('./aegnt-cookies'); } catch (_) { COOKIES = null; }   // 用户导入的登录态 Cookie（新开实时浏览器时自动载入）
-let SLIDER = null;
-try { SLIDER = require('./slider-captcha'); } catch (_) { SLIDER = null; }   // 滑块 / 拼图验证码：认缺口 + 闭环拖动（solve_slider 动作）
+const CAPTCHA_GUARD = require('./captcha-guard');
+const BROWSER_RETRY = require('./browser-retry-policy');
 let GESTURE = null;
 try { GESTURE = require('./browser-gesture'); } catch (_) { GESTURE = null; }   // 通用手势引擎：gesture / long_press / double_tap / drag / path / pinch / rotate / wheel ...（AI 想做什么手势都行，不写死）
 let SMS = null;
@@ -827,6 +827,37 @@ async function pageState(page) {
   for (let k = 0; k < 2; k++) { try { return await page.evaluate(pageStateInPage); } catch (_) { await sleep(200); } }   // 正在跳转：上下文没了，稍等再取一次
   return null;
 }
+
+// 收集主页面和可访问 iframe 中可见的人机验证信号；只判断是否需要用户接管，不解析答案。
+async function detectHumanVerification(page) {
+  if (!page || typeof page.evaluate !== 'function') return null;
+  const readSignals = () => {
+    const vis = (el) => {
+      try {
+        const r = el.getBoundingClientRect(), cs = getComputedStyle(el);
+        return r.width > 4 && r.height > 4 && cs.display !== 'none' && cs.visibility !== 'hidden' && Number(cs.opacity || 1) > 0.05;
+      } catch (_) { return false; }
+    };
+    const nodes = Array.from(document.querySelectorAll('iframe,[id],[class],[data-testid],[aria-label]')).filter(vis).slice(0, 220);
+    const attributes = nodes.map((el) => [el.tagName, el.id, typeof el.className === 'string' ? el.className : '', el.getAttribute('title') || '', el.getAttribute('aria-label') || '', el.getAttribute('data-testid') || '', el.getAttribute('src') || ''].join(' '));
+    return { text: document.body ? String(document.body.innerText || '').slice(0, 14000) : '', attributes };
+  };
+  const texts = [], attributes = [];
+  try {
+    const main = await page.evaluate(readSignals);
+    if (main) { texts.push(main.text || ''); attributes.push(...(main.attributes || [])); }
+  } catch (_) { /* 页面跳转时主文档可能暂时不可访问 */ }
+  try {
+    const frames = typeof page.frames === 'function' ? page.frames().slice(0, 12) : [];
+    for (const frame of frames) {
+      try {
+        const data = await frame.evaluate(readSignals);
+        if (data) { texts.push(data.text || ''); attributes.push(...(data.attributes || [])); }
+      } catch (_) { /* 跨域 / 已卸载 frame 跳过；不影响主页面判断 */ }
+    }
+  } catch (_) { /* 某些浏览器版本无法列出 frame */ }
+  return CAPTCHA_GUARD.detectHumanVerification({ texts, attributes });
+}
 function stateVerify(b, a) {
   if (!a) return { note: '动作之后读不到页面状态（页面可能正在跳转或已关闭）' };
   const ch = [];
@@ -1012,32 +1043,10 @@ async function grabImage(page, act) {
 const CLOSE_RE = /^(close|quit|exit|close_browser)$/i;
 const CLOSE_PAGE_RE = /^(close_page|close_site|blank|clear_page)$/i;   // 只关网站页面、保留浏览器窗口
 const VIEW_RE = /^(viewport|set_view|switch_view|set_viewport)$/i;
-const INTERACT_RE = new RegExp('^(click|tap|press|swipe|select|solve_slider' + (GESTURE ? '|' + GESTURE.TYPE_SRC : '') + ')$', 'i');   // 手势动作也要做「动作前后页面状态对比」
+const INTERACT_RE = new RegExp('^(click|tap|press|swipe|select' + (GESTURE ? '|' + GESTURE.TYPE_SRC : '') + ')$', 'i');   // 手势动作也要做「动作前后页面状态对比」
 
 let CUR_OWNER = 'anon';
-const PHONE_FILL_TRIED = new Map();   // host -> 最近一次 phone_fill 时间：handoff 守卫用，没试过自登不许把登录推给用户    // run() 每次设置：solve_captcha 的次数限制按账号记
-/* 【修复 4.2.3】自适应频率控制：记录每个账号的识别成功/失败次数，动态调整最大尝试次数和退避时间 */
-const CAPTCHA_TRY = new Map();   // owner -> { n, ts, failures, lastFailAt }
-const CAPTCHA_BASE_MAX = 3;      // 基础最大尝试次数
-const CAPTCHA_EXTENDED_MAX = 5;  // 有成功记录时允许更多尝试
-const SLIDER_TRY = new Map();    // owner -> { n, ts }：solve_slider 每次失败网站都会记一笔，10 分钟内最多拖 6 次
-const SLIDER_MAX = 6;
-function pythonBin() { return process.env.PYTHON_BIN || readCfg().PYTHON_BIN || 'python3'; }
-// 用 ddddocr（Python）识别验证码图片：buf = 图片二进制；返回识别出的文字
-function ocrCaptcha(buf) {
-  return new Promise((resolve, reject) => {
-    const tmp = path.join(os.tmpdir(), 'aegnt-captcha-' + Date.now() + '-' + Math.floor(Math.random() * 1e6) + '.png');
-    fs.writeFileSync(tmp, buf);
-    require('child_process').execFile(pythonBin(), [path.join(__dirname, 'ddddocr_solve.py'), tmp], { timeout: 40000, maxBuffer: 1 << 20 }, (err, stdout, stderr) => {
-      try { fs.unlinkSync(tmp); } catch (__e) { /* [P0] 故意忽略：aegnt/aegnt-browser 辅助操作失败不影响主流程 */ swallow('aegnt-browser.unlinkSync', __e); }
-      if (err && !stdout) return reject(new Error('调用 Python 失败：' + String(err.message || err).slice(0, 160) + '（服务器要装 python3 和 pip install ddddocr；Python 不叫 python3 的话，在 config.json 里设 PYTHON_BIN）'));
-      let j = null; try { j = JSON.parse(String(stdout).trim().split('\n').pop()); } catch (_) { /* [P0] 故意忽略：aegnt/aegnt-browser 辅助操作失败不影响主流程 */ }
-      if (!j) return reject(new Error('识别程序没有返回结果：' + String(stderr || stdout).slice(0, 160)));
-      if (j.error) return reject(new Error(j.error));
-      resolve(String(j.text || ''));
-    });
-  });
-}
+const PHONE_FILL_TRIED = new Map();   // host -> 最近一次 phone_fill 时间：handoff 守卫用
 
 /* phone_fill：手机号验证码登录的固定流程（代码做，不靠模型在小截图上盲点）。
  * 在主页面和所有 iframe 里找：手机号输入框 → 区号下拉（不是 +86 就点开选「+86 / 中国大陆」并回查确认）→ 填手机号 → 可选点「获取验证码」。
@@ -1705,76 +1714,8 @@ async function doAction(page, a, outEvents, shots, wait, dev) {
     else await page.keyboard.type(got.code, { delay: 30 });
     return 'sms_code: ' + full + '。已把验证码 ' + got.code + ' 填入输入框。请点登录 / 提交，再看页面结果';
   }
-  if (type === 'solve_slider' || type === 'slide_captcha' || type === 'solve_slide') {
-    // 滑块 / 拼图验证码（「拖动箭头填充拼图」）：自动认出缺口（只看和拼图块同一水平线上的那个，别的高度上的暗块是干扰项）→ 一次按住、边拖边校准 → 对准松手 → 判断过没过。
-    // 开发者专用，和 solve_captcha 一样；10 分钟内最多 6 次（每失败一次网站都会记一笔）。
-    if (!dev) throw new Error('solve_slider 是开发者专用动作，普通用户请用 handoff 让用户自己拖滑块');
-    if (!SLIDER) throw new Error('solve_slider：滑块模块没有加载（aegnt/slider-captcha.js）');
-    const now2 = Date.now(); let rec2 = SLIDER_TRY.get(CUR_OWNER);
-    if (!rec2 || now2 - rec2.ts > 10 * 60000) rec2 = { n: 0, ts: now2 };
-    if (rec2.n >= SLIDER_MAX) throw new Error('solve_slider：10 分钟内已经拖了 ' + rec2.n + ' 次（上限 ' + SLIDER_MAX + '），再试会被风控。请 handoff 请用户接管');
-    rec2.n++; SLIDER_TRY.set(CUR_OWNER, rec2);
-    const notes = [];
-    const r = await SLIDER.solve(page, a, (m) => notes.push(m));
-    const head = 'solve_slider（第 ' + rec2.n + '/' + SLIDER_MAX + ' 次，' + r.preset + '，缺口 x=' + (r.gapX != null ? r.gapX.toFixed(0) : '?') + '，' + r.how + (r.conf != null ? '，置信 ' + r.conf.toFixed(2) : '') + '，残差 ' + r.residualPx + 'px）：';
-    if (r.passed) { rec2.n = Math.max(0, rec2.n - 1); SLIDER_TRY.set(CUR_OWNER, rec2); return head + '验证码已消失，通过。接着继续登录流程（比如点「获取验证码」后用 sms_code 取短信）'; }
-    if (r.state === 'failed') return head + '没通过（拼图块弹回 / 提示失败）' + (r.text ? '；页面写着：' + String(r.text).replace(/\s+/g, ' ').slice(0, 60) : '') + '。网站已经换了一张新图：看截图特写，再调用一次 solve_slider（不要先手动 swipe / 刷新）；连续两次不过就 handoff';
-    return head + '松手后 3 秒内没看出结果（既没消失也没弹回）。先看截图：验证码还在就再调用一次，没了就是过了';
-  }
-  if (type === 'solve_captcha') {
-    // 文字验证码（图片里是扭曲的字母数字）：截下验证码图 → ddddocr 识别 → 填进输入框。识别不一定对，不会自动点提交；
-    // 开发者专用（登录自己的测试账号 / 谷歌账号时用）；自适应频率控制。
-    if (!dev) throw new Error('solve_captcha 是开发者专用动作，普通用户请用 handoff 让用户自己输入验证码');
-    /* 【修复 4.2.3】自适应频率控制：根据历史成功率动态调整最大尝试次数 */
-    const now = Date.now(); let rec = CAPTCHA_TRY.get(CUR_OWNER);
-    if (!rec || now - rec.ts > 10 * 60000) rec = { n: 0, ts: now, failures: 0, lastFailAt: 0 };
-    const maxTry = rec.failures < 2 ? CAPTCHA_BASE_MAX : (rec.failures < 4 ? CAPTCHA_EXTENDED_MAX : CAPTCHA_BASE_MAX);
-    if (rec.n >= maxTry) throw new Error('solve_captcha：10 分钟内已识别 ' + rec.n + ' 次（上限 ' + maxTry + '），不要再试。请用 handoff 请用户接管');
-    /* 【修复 4.2.3】连续失败时增加退避等待 */
-    if (rec.failures >= 2 && rec.lastFailAt && now - rec.lastFailAt < 5000) {
-      await sleep(Math.min(5000, (rec.failures - 1) * 2000));
-    }
-    rec.n++; CAPTCHA_TRY.set(CUR_OWNER, rec);
-    /* 【修复 4.2.4】扩展验证码图片定位选择器：支持更多命名模式、Canvas、Base64 */
-    const imgSel = a.image_selector || a.selector || [
-      'img#captchaimg', 'img[src*="captcha" i]', 'img[id*="captcha" i]', 'img[class*="captcha" i]',
-      'img[src*="verify" i]', 'img[id*="verify" i]', 'img[class*="verify" i]',
-      'img[src*="vcode" i]', 'img[id*="vcode" i]',
-      'img[src*="seccode" i]', 'img[src*="checkcode" i]',
-      'canvas[id*="captcha" i]', 'canvas[class*="captcha" i]',
-      'img[data-src*="captcha" i]', 'img[alt*="验证码"]', 'img[title*="captcha" i]',
-    ].join(', ');
-    let ih = await page.$(imgSel);
-    /* 【修复 4.2.4】如果常规选择器找不到，尝试查找 Base64 内嵌的小图片 */
-    if (!ih) {
-      try {
-        ih = await page.evaluateHandle(() => {
-          const imgs = document.querySelectorAll('img');
-          for (const img of imgs) {
-            const src = img.src || '';
-            if (src.startsWith('data:image/') && img.width > 40 && img.width < 400 && img.height > 15 && img.height < 150) {
-              return img;
-            }
-          }
-          return null;
-        });
-        ih = ih && ih.asElement && ih.asElement();
-      } catch (_) { ih = null; }
-    }
-    if (!ih) throw new Error('solve_captcha：页面上没找到验证码图片（试过多种选择器）；可用 image_selector 指定，或用 screenshot 看一下页面');
-    const png = Buffer.from(await ih.screenshot({ type: 'png' }));
-    const text = (await ocrCaptcha(png)).replace(/\s+/g, '');
-    if (!text) {
-      rec.failures = (rec.failures || 0) + 1;
-      rec.lastFailAt = Date.now();
-      CAPTCHA_TRY.set(CUR_OWNER, rec);
-      throw new Error('solve_captcha：没识别出字符（图片太模糊）。请 handoff 请用户接管，不要反复刷新');
-    }
-    let inp = a.input_selector ? await page.$(a.input_selector) : null;
-    if (!inp) inp = await page.$('input[name="ca"], #ca');
-    if (inp) { await inp.click({ clickCount: 3 }); await inp.type(text, { delay: 25 }); }
-    else await page.keyboard.type(text, { delay: 25 });   // 没找到输入框：打到当前聚焦的输入框里
-    return 'solve_captcha: 识别为「' + text + '」，已填入输入框（第 ' + rec.n + '/' + maxTry + ' 次）。识别不一定对：点「下一步」后看页面，还是验证码就再调用一次；' + maxTry + ' 次不过就 handoff';
+  if (/^(solve_slider|slide_captcha|solve_slide|solve_captcha)$/i.test(type)) {
+    throw new Error('已禁用自动识别、拖动或提交人机验证码。请使用 handoff 把浏览器交给用户，由用户按网站提示亲自完成验证；完成后点击交还，系统再继续后续步骤。');
   }
   if (type === 'upload') {
     // 给网页的「选择文件」上传文件（任意格式、不限大小）：不用点系统文件窗口（浏览器自动化点不了），直接把文件塞给 input[type=file]。
@@ -1851,7 +1792,7 @@ async function doAction(page, a, outEvents, shots, wait, dev) {
     return 'upload: 已上传 ' + sz + (shownName ? ' ' + shownName : '') + '（来源 ' + src + '）→ ' + how + '。' + proof + '。网页自己不接受的格式会被页面拒收，以页面显示为准';
   }
   if (type === 'screenshot') { shots.push({ label: a.label || '' }); return 'screenshot queued'; }
-  throw new Error('不支持的动作：' + type + '（支持 elements/form_fill/phone_fill/sms_code/sms_read/click/tap/swipe/gesture/long_press/double_tap/drag/path/pinch/rotate/wheel/pointer_down/pointer_up/key_down/key_up/mouse_move/right_click/type/press/select/hover/wait/wait_done/read_reply/new_tab/switch_tab/list_tabs/close_tab/scroll/goto/eval/screenshot/download_image/download_file/upload/solve_captcha/solve_slider/sms_code/login/handoff/viewport/close_page/close）');
+  throw new Error('不支持的动作：' + type + '（支持 elements/form_fill/phone_fill/sms_code/sms_read/click/tap/swipe/gesture/long_press/double_tap/drag/path/pinch/rotate/wheel/pointer_down/pointer_up/key_down/key_up/mouse_move/right_click/type/press/select/hover/wait/wait_done/read_reply/new_tab/switch_tab/list_tabs/close_tab/scroll/goto/eval/screenshot/download_image/download_file/upload/sms_code/login/handoff/viewport/close_page/close）');
 }
 
 // ---------- download_file：把网页上任意格式的文件下载到服务器临时目录（不限大小），由 agent 存进文件库 ----------
@@ -2352,7 +2293,7 @@ async function _runInner(args, opts) {
       LS.aiBegin(); keepLive = true;
       if (liveOpt && typeof liveOpt.emit === 'function') { try { liveOpt.emit('live', { sid: LS.id, slot: LS.slot, w: LS.vw, h: LS.vh, reused, mode: LS.touch ? 'mobile' : 'desktop' }); } catch (_) { /* [P0] 故意忽略：aegnt/aegnt-browser 辅助操作失败不影响主流程 */ } }
       out.window_slot = LS.slot;
-      out.live_window = '（窗口 ' + LS.slot + '）用户已在聊天里看到这个浏览器的实时画面，也可以自己点击、输入。需要用户亲自操作（登录、扫码、支付确认、你解不了的验证码）时，用 {"type":"handoff","message":"请登录后点交还"} 动作请用户接管，等他交还后继续；不要索要密码。窗口在本次任务结束后还会保留几分钟，下次调用 browser 时 url 留空即可接着用当前页面（登录态还在）。';
+      out.live_window = '（窗口 ' + LS.slot + '）用户已在聊天里看到这个浏览器的实时画面，也可以自己点击、输入。需要用户亲自操作（登录、扫码、支付确认、人机验证）时，用 {"type":"handoff","message":"请登录后点交还"} 动作请用户接管，等他交还后继续；不要索要密码。窗口在本次任务结束后还会保留几分钟，下次调用 browser 时 url 留空即可接着用当前页面（登录态还在）。';
     }
     on('console', (m) => {
       const t = m.type();
@@ -2464,11 +2405,91 @@ async function _runInner(args, opts) {
     let closedNow = false, stBefore = null, interacted = false, lastInteractAt = 0;
     const actTypeOf = (x) => String((x && (x.type || x.action)) || '').toLowerCase();
     const pureFill = actions.length > 0 && actions.every((x) => /^(type|fill|form_fill|fill_form)$/.test(actTypeOf(x)));   // 纯填表无提交：走快路径（不 probeBusy/waitDone/整页 diagnosis，截图只在报错或显式要求时）
+    let captchaHandoffAttempted = false;
+    const ensureHumanVerificationHandled = async (actionType) => {
+      const challenge = await detectHumanVerification(page);
+      if (!challenge) return true;
+      if (CAPTCHA_GUARD.mayOperateDuringHumanVerification(actionType)) return true;
+      out.captcha_visible = Object.assign({}, challenge, { hint: '检测到网站人机验证。自动点击、拖动和识别答案已禁用；请在浏览器窗口中按网站提示亲自完成验证。' });
+      if (!captchaHandoffAttempted && LS && !LS.closed) {
+        captchaHandoffAttempted = true;
+        const message = '检测到网站人机验证。请在浏览器窗口中按页面提示亲自完成验证，然后点击「交还」。Baili 不会自动识别答案、点击图块或拖动滑块。';
+        const emitH = liveOpt && typeof liveOpt.emit === 'function' ? liveOpt.emit : null;
+        if (emitH) { try { emitH('live_handoff', { sid: LS.id, slot: LS.slot, w: LS.vw, h: LS.vh, mode: LS.touch ? 'mobile' : 'desktop', message }); } catch (_) { /* 接管事件推送失败不影响安全停止 */ } }
+        try {
+          const paused = await LS.handoff(message);
+          deadline += paused;
+          if (emitH) { try { emitH('live_resume', { sid: LS.id, waitedMs: paused }); } catch (_) { /* 恢复事件推送失败不影响页面状态 */ } }
+        } catch (e) {
+          out.actionLog.push('⛔ 人机验证需要人工接管，但接管窗口未能启动：' + clip(e && e.message, 120));
+          return false;
+        }
+        const after = await detectHumanVerification(page);
+        if (!after) {
+          out.captcha_visible = Object.assign({}, challenge, { resolved_by_user: true, hint: '用户已完成网站人机验证，浏览器操作可以继续。' });
+          return true;
+        }
+      }
+      return false;
+    };
+    // Retry ordinary reversible browser operations up to five total attempts.
+    // CAPTCHA detection is re-run before every retry; a challenge always pauses
+    // for the user and is never solved or submitted by automation.
+    const doActionWithRetry = async (act, atype, actionIndex) => {
+      let lastError = null;
+      let previousBefore = null;
+      for (let attempt = 1; attempt <= BROWSER_RETRY.MAX_ATTEMPTS; attempt++) {
+        if (attempt > 1) {
+          const ready = await ensureHumanVerificationHandled(atype);
+          if (!ready) throw new Error('检测到人机验证，已暂停自动操作；完成验证后请继续原任务。');
+          followTab();
+          const delay = BROWSER_RETRY.retryDelay(attempt);
+          await sleep(delay);
+          // Re-read the live page state after waiting; do not blindly replay if
+          // the last attempt actually navigated or opened a modal.
+          const now = await pageState(page);
+          if (now && lastError && /^(click|tap)$/.test(atype)) {
+            if (previousBefore && (previousBefore.url !== now.url || previousBefore.title !== now.title || JSON.stringify(previousBefore.dialogs) !== JSON.stringify(now.dialogs))) {
+              return '动作失败返回前页面已经发生变化，已按动作生效处理（为避免重复点击，没有再次执行）';
+            }
+          }
+          out.actionLog.push('↻ 第 ' + actionIndex + ' 步自动重试 ' + attempt + '/' + BROWSER_RETRY.MAX_ATTEMPTS + '：已重新检查页面状态并调整等待后再执行');
+        }
+        const before = await pageState(page);
+        try {
+          const result = await doAction(page, (opts && opts.relCoords) ? relToPx(page, act) : act, out.actionLog, shots, wait, dev);
+          if (attempt > 1) return result + '（自动重试 ' + (attempt - 1) + ' 次后成功）';
+          return result;
+        } catch (e) {
+          lastError = e;
+          // If the site raised a CAPTCHA during the operation, stop and route
+          // to human handoff immediately instead of retrying the interaction.
+          const challenge = await detectHumanVerification(page);
+          if (challenge) {
+            out.captcha_visible = Object.assign({}, challenge, { hint: '检测到网站人机验证；自动重试已停止，请在实时浏览器中完成验证后交还。' });
+            const ready = await ensureHumanVerificationHandled(atype);
+            if (!ready) throw new Error('检测到网站人机验证，已停止自动重试并等待人工接管。');
+          }
+          const after = await pageState(page);
+          if (/^(click|tap)$/.test(atype) && before && after && (before.url !== after.url || before.title !== after.title || JSON.stringify(before.dialogs) !== JSON.stringify(after.dialogs))) {
+            return '动作执行后页面已跳转或弹窗状态已变化；为避免重复提交，没有再次点击';
+          }
+          if (!BROWSER_RETRY.isRetryableBrowserAction(act, e) || attempt >= BROWSER_RETRY.MAX_ATTEMPTS) throw e;
+          previousBefore = before;
+        }
+      }
+      throw lastError || new Error('浏览器操作失败');
+    };
+    let captchaReady = await ensureHumanVerificationHandled(actTypeOf(actions[0]));
+    if (!captchaReady) out.actionLog.push('⛔ 已暂停剩余自动操作：请先在浏览器窗口中亲自完成验证。');
     for (let i = 0; i < actions.length; i++) {
+      if (!captchaReady) break;
       if (LS) deadline += await LS.aiWait();   // 用户接管时在这里等；等的时间不算进总时限
       followTab();   // 页面里新开了标签页 / 弹窗，窗口已经切过去了：后面的动作也在新页面上做
       if (isAborted()) { out.ok = false; out.cancelled = true; out.actionLog.push('（调用方已超时取消，剩余动作未执行）'); break; }
       if (Date.now() > deadline) { out.actionLog.push('（总时间到，剩余动作未执行）'); break; }
+      captchaReady = await ensureHumanVerificationHandled(actTypeOf(actions[i]));
+      if (!captchaReady) { out.actionLog.push('⛔ 检测到仍未完成的人机验证；第 ' + (i + 1) + ' 步及其后续动作均未执行。'); break; }
       try {
         const act = actions[i] || {};
         const atype = String(act.type || act.action || '').toLowerCase();
@@ -2497,6 +2518,7 @@ async function _runInner(args, opts) {
                 : '但没能存进文件库（没有登录账号或文件库不可用）') + (failedList.length ? ' 失败：' + failedList.join('；') : '');
           }
         } else if (atype === 'handoff') {
+          if (await detectHumanVerification(page)) captchaHandoffAttempted = true;
           if (!LS) throw new Error('当前环境没有实时窗口，不能请用户接管（直接告诉用户需要他自己操作）');
           // 登录守卫：开发者任务撞上手机号/短信验证码登录页，没试过 phone_fill 自登就不许 handoff 把登录推给用户（模型总偷懒）
           if (dev && /登录|验证码|扫码/.test(String(act.message || act.text || ''))) {
@@ -2504,7 +2526,10 @@ async function _runInner(args, opts) {
             const _tried = PHONE_FILL_TRIED.get(_host) || 0;
             if (Date.now() - _tried > 10 * 60 * 1000) {
               let _hasPhone = false;
-              try { _hasPhone = await page.evaluate(() => { const t = document.body ? document.body.innerText : ''; if (/手机号|短信验证码|获取验证码/.test(t)) return true; return Array.from(document.querySelectorAll('input')).some((i) => /tel|phone|mobile/i.test((i.type || '') + ' ' + (i.placeholder || '') + ' ' + (i.name || ''))); }); } catch (_) {}
+              try {
+                const _humanChallenge = await detectHumanVerification(page);
+                _hasPhone = !_humanChallenge && await page.evaluate(() => { const t = document.body ? document.body.innerText : ''; if (/手机号|短信验证码|获取验证码/.test(t)) return true; return Array.from(document.querySelectorAll('input')).some((i) => /tel|phone|mobile/i.test((i.type || '') + ' ' + (i.placeholder || '') + ' ' + (i.name || ''))); });
+              } catch (_) {}
               if (_hasPhone) throw new Error('handoff 被拦下：当前页是手机号/短信验证码登录，你还没试过自己登录。开发者手机号和读码工具都有：立刻在同一次调用 actions 里用 [{"type":"phone_fill","send":true},{"type":"sms_code","tag":"站名"},{"type":"click","text":"登录"}] 自己登完。只有 phone_fill/sms_code 试过仍失败，或页面是滑块/人脸/身份核实，才可以 handoff。');
             }
           }
@@ -2610,7 +2635,7 @@ async function _runInner(args, opts) {
           msg = await applyView(page, act.mode || act.viewport || act.to, LS, liveOpt && liveOpt.view, wait);
         } else {
           if (INTERACT_RE.test(atype)) { if (!interacted) stBefore = await pageState(page); interacted = true; lastInteractAt = Date.now(); }   // 第一次点击前先记下页面状态，事后对比
-          msg = await doAction(page, (opts && opts.relCoords) ? relToPx(page, act) : act, out.actionLog, shots, wait, dev);
+          msg = await doActionWithRetry(act, atype, i + 1);
           if (LS && !LS.closed && typeof LS.markLogin === 'function' && isLoginAction(atype, act)) LS.markLogin();   // AI 完成登录动作：记下这个网站，登录态才会存下来
           for (let k = 0; k < shots.length; k++) { if (shots[k] && shots[k].dataUrl) { out.screenshots.push({ label: shots[k].label, dataUrl: shots[k].dataUrl }); shots.splice(k, 1); k--; } }   // 手势进行中截的图（snap_at）
         }
@@ -2672,15 +2697,15 @@ async function _runInner(args, opts) {
       }
       const blk = classifyBlocked(out.status, out.diagnosis && out.diagnosis.title, out.diagnosis && out.diagnosis.visibleText);
       if (blk) { out.blocked = blk; out.actionLog.push('⛔ 页面被网站风控拦下（' + blk.kind + '）：' + blk.hint); }
+      // 最后一步后才弹出验证的情况，也要立即暂停并交给用户，而不是等模型再盲点一轮。
+      await ensureHumanVerificationHandled();
       const tShot = Date.now();
-      // 页面上有滑块 / 拼图验证码时：就算模型传了 screenshot:false 也要截图（它得看着图才知道缺口在哪），再附一张放大的验证码特写
-      const capBox = SLIDER ? await SLIDER.detect(page) : null;
-      const wantShot = pureFill ? (args.screenshot === true || out.ok === false || !!capBox) : (args.screenshot !== false || capBox);   // 纯填表：截图只在提交后/报错/显式要求
+      // 各类图形 / 点选 / 滑块 CAPTCHA 都只截图并交由用户完成；绝不自动识别答案或代点。
+      const finalChallenge = await detectHumanVerification(page);
+      const wantShot = pureFill ? (args.screenshot === true || out.ok === false || !!finalChallenge) : (args.screenshot !== false || !!finalChallenge);
       if (wantShot && out.screenshots.length < 3) out.screenshots.push({ label: '最终状态', dataUrl: await takeShot(page, args.full_page, '最终状态', !!args.full_page) });
-      if (capBox) {
-        const cu = await SLIDER.closeup(page, capBox);
-        if (cu) out.screenshots.push({ label: '验证码特写', dataUrl: cu });   // 放最后：下一轮喂给模型的是最后一张
-        out.captcha_visible = { type: capBox.preset, hint: '页面上现在有滑块 / 拼图验证码（特写截图已附上，下一轮你能看到）。不要 handoff、不要手动 swipe（每次 swipe 都会松开鼠标，验证码当成失败）：直接 {"type":"solve_slider"}，它会自己找缺口、一次拖到位。缺口 = 和拼图块在「同一水平线」上的暗色拼图形状，别的高度上的暗块是干扰项。' };
+      if (finalChallenge) {
+        out.captcha_visible = Object.assign({}, finalChallenge, { hint: '检测到网站人机验证，自动点击已暂停。请在浏览器窗口中按页面提示亲自完成验证，然后点击「交还」；完成后 Baili 才会继续后续操作。' });
       }
       out.timing = { totalMs: Date.now() - tRun, loadMs: out.loadMs, actionsMs: tShot - tActions, shotMs: Date.now() - tShot };   // 看慢在哪一段
     }
@@ -2821,22 +2846,11 @@ async function exportCookies(url, waitMs) {
 /* 打开视频页，让页面自己发请求（带上它自己算的签名），截取抖音的视频详情 JSON / 视频地址。不登录、不改页面。
  * 返回 { detail, media[], title, cookies[], ua }。detail 是 aweme_detail（接口返回）或页面内嵌数据里找到的同类对象。 */
 // 用聊天里已经打开的实时浏览器窗口解析抖音视频页：同一个浏览器、同一个 IP、同一份登录态，用户还能在窗口里实时看到过程。
-// 没有开着的窗口 / 窗口正被 AI 或用户占用，返回 null（调用方再走后台浏览器）。
+// 已开页面优先复用；窗口全占时走后台隔离页，不返回「被占用」让用户重发链接。
 async function sniffViaLive(owner, url, waitMs, live) {
-  if (!LIVE || !owner) return null;
+  if (!owner) return null;
   url = checkUrl(url);
-  let LS = null;
-  let opened = false;   // 这个窗口是不是本次自己打开的：是的话解析完自动关掉；用户原来开着的窗口不动
-  // 已有用户窗口：绝不导航它去解析（会把用户正在看的结账/表单页带走）。有空闲 slot 就在新窗口解析，没有才返回 null 走后台。
-  const usedSlots = new Set((LIVE.listByOwner ? LIVE.listByOwner(String(owner)) : []).map((x) => x.slot));
-  const freeSlot = [1, 2, 3].find((n) => !usedSlots.has(n));
-  if (!freeSlot) return null;
-  if (!live || !live.owner || !LIVE.available()) return null;
-  try { await run({ url: 'https://www.douyin.com/', actions: [], window: freeSlot }, { live }); } catch (_) { /* [P0] 故意忽略：aegnt/aegnt-browser 辅助操作失败不影响主流程 */ }
-  LS = LIVE.byOwner(String(owner), freeSlot);
-  if (!LS || LS.closed || !LS.page) return null;
-  opened = true;
-  const page = LS.page;
+  const wantId = (String(url).match(/\/(?:video|note|slides)\/(\d{8,})/) || [])[1] || '';
   const found = { detail: null, media: [], title: '', cookies: [], ua: '', via: 'live' };
   const findDetail = (o, depth) => {
     if (!o || typeof o !== 'object' || depth > 9) return null;
@@ -2851,35 +2865,96 @@ async function sniffViaLive(owner, url, waitMs, live) {
         found.detailStatus = r.status();
         if (!found.detail) { const j = await r.json().catch(() => null); if (j && j.aweme_detail) found.detail = j.aweme_detail; }
       } else if (/^video\//i.test(ct) || (/\.mp4(\?|$)/i.test(u) && /douyin|snssdk|bytev|zjcdn|byteimg/i.test(u))) {
-        if (found.media.length < 8) found.media.push(u);
+        if (found.media.length < 8 && !found.media.includes(u)) found.media.push(u);
       }
     } catch (_) { /* [P0] 故意忽略：aegnt/aegnt-browser 辅助操作失败不影响主流程 */ }
   };
-  LS.aiBegin();
+  // 选页面顺序（根因修复）：1) 已开窗口正停在这条视频 → 原地抓，绝不新开/导航走；
+  // 2) 有空闲 slot（不超过 PER_OWNER_MAX，以前写死 [1,2,3]，max=2 时 slot3 被 norm 成 2，
+  //    把任务窗口导航去抖音首页再关掉）→ 新窗口解析完关掉；
+  // 3) 已开同站窗口 → 在它上面导航到目标视频（同站复用）；
+  // 4) 窗口全被别的站占着 / 没有 live → 后台隔离页（带该用户 cookie）解析，不抢窗口、不报「被占用」。
+  let LS = null, opened = false, iso = null, page = null, navigate = true;
+  const sessions = (LIVE && LIVE.listByOwner) ? LIVE.listByOwner(String(owner)).filter((x) => x && !x.closed && x.page) : [];
+  const urlOf = (x) => { try { return LIVE.sessionUrl(x); } catch (_) { return ''; } };
+  const exact = wantId ? sessions.find((x) => urlOf(x).includes('/' + wantId)) : null;
+  if (exact) { LS = exact; page = LS.page; navigate = false; found.via = 'live-reuse-exact'; }
+  if (!LS && live && live.owner && LIVE && LIVE.available()) {
+    const maxSlot = Math.max(1, Number(LIVE.PER_OWNER_MAX) || 2);
+    const used = new Set(sessions.map((x) => x.slot));
+    const freeSlot = Array.from({ length: maxSlot }, (_, i) => i + 1).find((n) => !used.has(n));
+    if (freeSlot) {
+      try { await run({ url: 'https://www.douyin.com/', actions: [], window: freeSlot }, { live }); } catch (_) { /* 开不出来走后台页 */ }
+      LS = LIVE.byOwner(String(owner), freeSlot);
+      if (LS && !LS.closed && LS.page && LS.slot === freeSlot) { opened = true; page = LS.page; found.via = 'live-new'; }
+      else LS = null;
+    }
+  }
+  if (!LS) {
+    const same = sessions.find((x) => LIVE && LIVE.sameSite && LIVE.sameSite(urlOf(x), url));
+    if (same) { LS = same; page = LS.page; found.via = 'live-reuse-samesite'; }
+  }
+  if (!page) {
+    // 后台隔离页：同一浏览器/IP，载入该用户保存的 cookie，不占用任何 live 窗口
+    try {
+      await acquire(60000);
+      const browser = await getBrowser();
+      iso = await openIsolatedPage(browser);
+      page = iso.page;
+      found.via = 'background';
+      try { await page.setViewport(LIVE_DESKTOP); } catch (_) {}
+      try { await setDesktopUa(page); } catch (_) {}
+      if (COOKIES && COOKIES.ready && COOKIES.ready()) { try { await COOKIES.injectPlan(page, String(owner), {}); } catch (_) {} }
+    } catch (e) {
+      if (iso) { try { await closeIsolated(iso); } catch (_) {} iso = null; }
+      try { release(); } catch (_) {}
+      console.warn('[video] 后台解析页打开失败：' + String((e && e.message) || e).slice(0, 120));
+      return null;
+    }
+  }
+  if (LS) { try { LS.touchActive(); } catch (_) {} try { LS.aiBegin(); } catch (_) {} }
   page.on('response', onResp);
   try {
-    await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+    if (navigate) await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
     const t0 = Date.now(), limit = Math.min(25000, Number(waitMs) || 15000);
     while (Date.now() - t0 < limit && !found.detail) await sleep(500);
     if (!found.detail) {
       const rd = await page.evaluate(() => { const e = document.getElementById('RENDER_DATA'); return e ? e.textContent : ''; }).catch(() => '');
       if (rd) { try { found.detail = findDetail(JSON.parse(decodeURIComponent(rd)), 0); } catch (_) { /* [P0] 故意忽略：aegnt/aegnt-browser 辅助操作失败不影响主流程 */ } }
     }
+    // 已开页面复用时详情接口早已发过、监听没截到：从页面上下文自己请求详情接口（带页面签名环境/cookie）
+    if (!found.detail && wantId) {
+      try {
+        const j = await page.evaluate(async (id) => {
+          const r = await fetch('/aweme/v1/web/aweme/detail/?aweme_id=' + encodeURIComponent(id) + '&aid=6383', { credentials: 'include' });
+          return { status: r.status, body: await r.text() };
+        }, wantId);
+        found.detailStatus = j && j.status;
+        const parsed = j && j.body ? JSON.parse(j.body) : null;
+        if (parsed && parsed.aweme_detail) found.detail = parsed.aweme_detail;
+      } catch (_) { /* 详情接口拿不到再用页面 video 元素兜底 */ }
+    }
+    // 页面里正在播的 video 元素地址兜底（已开页面抓取的核心：不依赖详情接口）
+    try {
+      const vids = await page.evaluate(() => Array.from(document.querySelectorAll('video')).map((v) => v.currentSrc || v.src || '').filter((u) => /^https?:\/\//.test(u)));
+      for (const u of vids || []) if (found.media.length < 8 && !found.media.includes(u)) found.media.push(u);
+    } catch (_) {}
     try { found.title = await page.title(); } catch (_) { /* [P0] 故意忽略：aegnt/aegnt-browser 辅助操作失败不影响主流程 */ }
     try { found.cookies = await page.cookies(); } catch (_) { /* [P0] 故意忽略：aegnt/aegnt-browser 辅助操作失败不影响主流程 */ }
     try { found.ua = await page.evaluate(() => navigator.userAgent); } catch (_) { /* [P0] 故意忽略：aegnt/aegnt-browser 辅助操作失败不影响主流程 */ }
     found.finalUrl = page.url();
-    if (!found.detail) { try { found.note = String(await page.evaluate(() => (document.body && document.body.innerText) || '')).replace(/\s+/g, ' ').slice(0, 120); } catch (_) { /* [P0] 故意忽略：aegnt/aegnt-browser 辅助操作失败不影响主流程 */ } }
-    try { console.log('[video] 实时窗口解析：' + found.finalUrl + ' ｜ 详情接口状态=' + (found.detailStatus || '没请求到') + ' ｜ 详情=' + (found.detail ? '有' : '无') + (found.detail ? '' : ' ｜ 页面：' + (found.title || '') + ' ' + (found.note || ''))); } catch (_) { /* [P0] 故意忽略：aegnt/aegnt-browser 辅助操作失败不影响主流程 */ }
+    if (!found.detail && !found.media.length) { try { found.note = String(await page.evaluate(() => (document.body && document.body.innerText) || '')).replace(/\s+/g, ' ').slice(0, 120); } catch (_) { /* [P0] 故意忽略：aegnt/aegnt-browser 辅助操作失败不影响主流程 */ } }
+    try { console.log('[video] 浏览器解析 via=' + found.via + '：' + found.finalUrl + ' ｜ 详情接口状态=' + (found.detailStatus || '没请求到') + ' ｜ 详情=' + (found.detail ? '有' : '无') + ' ｜ 媒体直链=' + found.media.length + (found.detail ? '' : ' ｜ 页面：' + (found.title || '') + ' ' + (found.note || ''))); } catch (_) { /* [P0] 故意忽略：aegnt/aegnt-browser 辅助操作失败不影响主流程 */ }
     return found;
   } finally {
     try { page.off('response', onResp); } catch (_) { /* [P0] 故意忽略：aegnt/aegnt-browser 辅助操作失败不影响主流程 */ }
-    try { LS.aiEnd(); } catch (_) { /* [P0] 故意忽略：aegnt/aegnt-browser 辅助操作失败不影响主流程 */ }
-    if (opened) {   // 自动打开的窗口：解析完就关，聊天里的窗口同步消失
+    if (LS) { try { LS.aiEnd(); } catch (_) { /* [P0] 故意忽略：aegnt/aegnt-browser 辅助操作失败不影响主流程 */ } }
+    if (opened && LS) {   // 本次新开的窗口：解析完就关，聊天里的窗口同步消失；复用的已开窗口绝不关
       const sid = LS.id;
       try { await LS.close('auto'); } catch (_) { /* [P0] 故意忽略：aegnt/aegnt-browser 辅助操作失败不影响主流程 */ }
       try { if (live && typeof live.emit === 'function') live.emit('live_closed', { sid }); } catch (_) { /* [P0] 故意忽略：aegnt/aegnt-browser 辅助操作失败不影响主流程 */ }
     }
+    if (iso) { try { await closeIsolated(iso); } catch (_) {} try { release(); } catch (_) {} }
   }
 }
 
@@ -2964,4 +3039,4 @@ async function releaseIdlePages() {
   } catch (_) { /* [P0] 故意忽略：aegnt/aegnt-browser 辅助操作失败不影响主流程 */ }
 }
 
-module.exports = { _formFillInPage: formFillInPage, _lightStateInPage: lightStateInPage, classifyBlocked, shootViews, pauseLiveRender, _shots: SHOTS, _takeShot: takeShot, _phoneFill: phoneFill, _selectOption: selectOption, _doAction: (...x) => doAction(...x), _listElements: listElements, ocrCaptcha, toAvatarJpeg, launchWithProfile, sniffViaLive, exportCookies, status, run, preopenLive, sentLedgerSection, _send: { SEND_ALS, sendGuard, sendMarkTyped, sendMarkClicked, sendMarkNav, sendState, pacerGate }, closeBrowser, warm, INSTALL_HINT, testAccount, probeAlive, releaseIdlePages };
+module.exports = { _formFillInPage: formFillInPage, _lightStateInPage: lightStateInPage, classifyBlocked, shootViews, pauseLiveRender, _shots: SHOTS, _takeShot: takeShot, _phoneFill: phoneFill, _selectOption: selectOption, _doAction: (...x) => doAction(...x), _listElements: listElements, toAvatarJpeg, launchWithProfile, sniffViaLive, exportCookies, status, run, preopenLive, sentLedgerSection, _send: { SEND_ALS, sendGuard, sendMarkTyped, sendMarkClicked, sendMarkNav, sendState, pacerGate }, closeBrowser, warm, INSTALL_HINT, testAccount, probeAlive, releaseIdlePages };

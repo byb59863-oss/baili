@@ -238,7 +238,7 @@ function attachSavedImages(body, out, sess) {
     const ms = Array.isArray(body && body.messages) ? body.messages : [];
     const lu = [...ms].reverse().find((m) => m && m.role !== 'assistant');
     const imgs = lu && Array.isArray(lu.images) ? lu.images.slice(0, 6) : [];
-    if (imgs.length) { try { wenjian.archiveUserImages(String(sess.sub), imgs); } catch (_) { /* [P0] 故意忽略：用户图片存档失败不影响聊天 */ } out.userImages = imgs.map((u) => saveChatImage(u)); }   // 用户发的图也进文件库（缓存）
+    if (imgs.length) { const dataImgs = imgs.filter((u) => /^data:image\//.test(String(u || ''))); if (dataImgs.length) { try { wenjian.archiveUserImages(String(sess.sub), dataImgs); } catch (_) { /* [P0] 故意忽略：用户图片存档失败不影响聊天 */ } } out.userImages = imgs.map((u) => (/^\/chat-images\//.test(String(u || '')) ? u : saveChatImage(u))); }   // 用户发的图也进文件库（缓存）；短链接原样回（刷新后追问不重复存）
   } catch (e) { console.warn('⚠️ 附加聊天图片出错：', e.message); }
   return out;
 }

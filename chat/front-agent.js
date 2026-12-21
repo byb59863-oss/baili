@@ -643,6 +643,24 @@ function recentSensitiveUserText(messages, redactFn, max) {
  *  以前这里是 slice(-7, -1)：把用户刚说的那一句丢掉了，只剩对话员改写过的说明——
  *  用户说「用muse做一张图给我」，说明里变成「简约扁平风格的手机壁纸插画…」，Muse 没了、风格倒是编出来一堆。
  *  现在用户原话原样带上，不加任何要求或解释。 */
+const IMG_FOLLOWUPS = 3;   // 与前端 public/index.html 同值：发图后 3 句追问内图仍算「近图」
+/** 最近一条带图 user 消息（追问轮次 <= IMG_FOLLOWUPS 才算近图）。images 可为 data URL 或 /chat-images/ 短链接。
+ *  返回 { images, index, followups, isLast } 或 null。纯结构判断，不看用户说了什么词。 */
+function nearImages(messages, followups) {
+  const max = Number.isFinite(Number(followups)) ? Number(followups) : IMG_FOLLOWUPS;
+  const list = Array.isArray(messages) ? messages : [];
+  let idx = -1;
+  for (let i = list.length - 1; i >= 0; i--) {
+    const m = list[i];
+    if (m && m.role === 'user' && Array.isArray(m.images) && m.images.length) { idx = i; break; }
+  }
+  if (idx < 0) return null;
+  const after = list.slice(idx + 1).filter((m) => m && m.role === 'user').length;
+  if (after > max) return null;
+  const lastUserIdx = (() => { for (let i = list.length - 1; i >= 0; i--) if (list[i] && list[i].role === 'user') return i; return -1; })();
+  return { images: list[idx].images.slice(0, 3), index: idx, followups: after, isLast: idx === lastUserIdx };
+}
+
 function withContext(prompt, messages) {
   // 任务上下文只带用户/助手原话：系统注入（【系统提示（用户看不到）：…】被拼进用户消息里，
   // 如视频下载钩子）和后台任务汇报都不是本任务的指令，混进去会让执行员在结果里
@@ -652,9 +670,11 @@ function withContext(prompt, messages) {
     .replace(/【系统提示（用户看不到）：[^】]*】/g, '').trim();
   const recent = (Array.isArray(messages) ? messages : [])
     .filter((m) => m && !m.taskReport && clean(m.content)).slice(-6);
-  if (!recent.length) return prompt;
+  const near = nearImages(messages);
+  const imgNote = near ? '\n\n【附带图片】用户最近发的 ' + near.images.length + ' 张图已随任务传给执行员（本条任务消息直接带图，你能看到原图）。直接看图做，不要让用户重新发图，也不要说看不到图。' : '';
+  if (!recent.length) return prompt + imgNote;
   const lines = recent.map((m) => (m.role === 'assistant' ? '助手：' : '用户：') + clip(clean(m.content), 240));
-  return prompt + '\n\n【对话原文】\n' + lines.join('\n');
+  return prompt + imgNote + '\n\n【对话原文】\n' + lines.join('\n');
 }
 
 /** 对话员嘴上答应了（「我去帮你…」「发你」）却没写【派活】标记 = 只说没做（后台已有别的任务在跑时模型尤其容易这样）。
@@ -827,5 +847,5 @@ function siteUrlOf(text) {
   }
   return '';
 }
-module.exports = { sanitizeTargetUrl, isCommitPromise, siteUrlOf, explicitSiteIn, currentSiteFromHistory, resolvePageAction, pageActionPrompt, currentSiteBlock, fixSpawnContext, siteNameOfUrl, directIntent, compositeOpenIntent, resolveSiteName, isPureChatText, anchorSpawns, sanitizeAck, gateSpawns, similarity, isConfirmOnly, userAsksToConfirmFirst, confirmedPrompt, stripMidEmotion, isAskingBack, isConfirming, missedSpawn, inferActionPrompt, findActiveDuplicate, looksLikeCorrection, pickAmendTarget, isClarificationQuestion, clarificationReply, pickConversationTarget, splitTitle, FRONT_NOTE, MAX_SPAWN, statusBlock, extract, withContext, fallbackSay, plainNotice, STATUS_TEXT };
+module.exports = { sanitizeTargetUrl, isCommitPromise, siteUrlOf, explicitSiteIn, currentSiteFromHistory, resolvePageAction, pageActionPrompt, currentSiteBlock, fixSpawnContext, siteNameOfUrl, directIntent, compositeOpenIntent, resolveSiteName, isPureChatText, anchorSpawns, sanitizeAck, gateSpawns, similarity, isConfirmOnly, userAsksToConfirmFirst, confirmedPrompt, stripMidEmotion, isAskingBack, isConfirming, missedSpawn, inferActionPrompt, findActiveDuplicate, looksLikeCorrection, pickAmendTarget, isClarificationQuestion, clarificationReply, pickConversationTarget, splitTitle, FRONT_NOTE, MAX_SPAWN, statusBlock, extract, withContext, nearImages, IMG_FOLLOWUPS, fallbackSay, plainNotice, STATUS_TEXT };
 Object.assign(module.exports, { reconcileAction, pickResumeTarget, buildRepairRequest, mergeRepair, truthfulNote, recentSensitiveUserText, isResumable, isFallbackResumable, historyForModel, isTaskReport, RESUMABLE, ACTION_TYPES, ACTION_NOTE });

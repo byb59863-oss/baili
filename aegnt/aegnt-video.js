@@ -194,21 +194,33 @@ const MOBILE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleW
 function douyinId(u) { const m = String(u).match(/\/(video|note|slides)\/(\d{8,})|[?&](?:modal_id|aweme_id)=(\d{8,})/); return m ? { kind: m[1] || 'video', id: m[2] || m[3] } : null; }
 async function normalizeDouyin(urlStr) {
   if (!isDouyin(urlStr)) return urlStr;
-  let cur = urlStr;
-  for (let hop = 0; hop < 6; hop++) {
-    const hit = douyinId(cur);
-    if (hit) return 'https://www.douyin.com/' + (hit.kind === 'video' ? 'video' : 'note') + '/' + hit.id;   // 图文作品走 note 页面，按图片下载
-    try { cur = await checkUrl(cur); } catch (_) { break; }
-    const loc = await new Promise((resolve) => {
-      const req = (cur.startsWith('https') ? https : http).get(cur, { headers: { 'User-Agent': MOBILE_UA, Accept: 'text/html' }, timeout: 10000 }, (res) => {
-        res.resume(); resolve(res.headers.location ? new URL(res.headers.location, cur).toString() : '');
+  const hit0 = douyinId(urlStr);
+  if (hit0) return 'https://www.douyin.com/' + (hit0.kind === 'video' ? 'video' : 'note') + '/' + hit0.id;
+  // 短链解析：两种 UA 各跟一遍跳转；没有 Location 时读响应体找 aweme_id / meta refresh / JS 跳转
+  for (const ua of [MOBILE_UA, 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36']) {
+    let cur = urlStr;
+    for (let hop = 0; hop < 6; hop++) {
+      const hit = douyinId(cur);
+      if (hit) { const out = 'https://www.douyin.com/' + (hit.kind === 'video' ? 'video' : 'note') + '/' + hit.id; console.log('[video] 抖音短链解析：' + urlStr + ' → ' + out); return out; }
+      try { cur = await checkUrl(cur); } catch (_) { break; }
+      const r = await new Promise((resolve) => {
+        const req = (cur.startsWith('https') ? https : http).get(cur, { headers: { 'User-Agent': ua, Accept: 'text/html,application/xhtml+xml' }, timeout: 10000 }, (res) => {
+          let body = '';
+          res.on('data', (d) => { if (body.length < 262144) body += d.toString('utf8'); });
+          res.on('end', () => resolve({ status: res.statusCode, loc: res.headers.location ? new URL(res.headers.location, cur).toString() : '', body }));
+        });
+        req.on('timeout', () => req.destroy()); req.on('error', () => resolve({ status: 0, loc: '', body: '' }));
       });
-      req.on('timeout', () => req.destroy()); req.on('error', () => resolve(''));
-    });
-    if (!loc) break;
-    cur = loc;
+      if (r.loc) { cur = r.loc; continue; }
+      const inBody = douyinId(r.body) || (() => { const m = String(r.body).match(/aweme_id["']?\s*[:=]\s*["']?(\d{8,})/); return m ? { kind: 'video', id: m[1] } : null; })();
+      if (inBody) { const out = 'https://www.douyin.com/' + (inBody.kind === 'video' ? 'video' : 'note') + '/' + inBody.id; console.log('[video] 抖音短链解析（响应体）：' + urlStr + ' → ' + out); return out; }
+      const meta = String(r.body).match(/url\s*=\s*["']?(https?:\/\/[^"'\s>]+)/i) || String(r.body).match(/location(?:\.href)?\s*=\s*["'](https?:\/\/[^"']+)["']/i);
+      if (meta) { cur = meta[1].replace(/&amp;/g, '&'); continue; }
+      console.log('[video] 抖音短链未解析出编号：' + urlStr + ' status=' + r.status + ' ua=' + (ua === MOBILE_UA ? 'mobile' : 'desktop') + '，改走浏览器打开原短链抓取');
+      break;
+    }
   }
-  return urlStr;      // 没解析出来就用原链接，让后面照旧尝试
+  return urlStr;      // 没解析出来就用原短链：浏览器兜底打开它会自动跳到视频页再抓，不让用户重发
 }
 function absUrl(u) { u = String(u || ''); if (u.startsWith('//')) u = 'https:' + u; return u.replace(/\/aweme\/v1\/playwm\//, '/aweme/v1/play/'); }
 function pickBest(d) {
@@ -247,10 +259,28 @@ async function sniffDownload(job, dir, setProgress) {
   if (!BR || !BR.sniffViaLive) throw new Error('服务器没有无头浏览器');
   // 只用聊天里已经打开的浏览器窗口解析（同一个浏览器 / IP / 登录态，窗口里能实时看到过程）
   setProgress('自动打开浏览器解析抖音页面');
-  const f = await BR.sniffViaLive(job.owner, job.url, 18000, job.live);   // 没有开着的窗口就自动开一个，解析完自动关掉
-  if (!f) throw new Error('没能打开浏览器窗口来解析抖音页面（浏览器不可用，或你的浏览器窗口正被占用）。等当前操作结束后再发一次链接。');
-  // 只认接口返回的视频详情，并核对视频编号：页面上其他视频（加载动画、广告、推荐）一律不要
-  if (!f.detail) throw new Error('没有拿到这条视频的详情数据（可能被验证码/风控拦截）。请看聊天里的浏览器窗口：有验证码就手动完成，没登录就先登录抖音，然后再发一次链接。页面内容：' + (f.note || f.title || '空'));
+  const f = await BR.sniffViaLive(job.owner, job.url, 18000, job.live);   // 已开页面优先复用；窗口全占走后台隔离页
+  if (!f) throw new Error('浏览器解析页没打开（浏览器不可用）。原链接已保留，说「继续下载」我会用原链接重试，不用重发。');
+  // 详情接口没拿到但页面里有正在播的媒体直链（已开页面复用时常见）：直接下直链
+  if (!f.detail && f.media && f.media.length) {
+    const mediaUrl = absUrl(f.media.find((u) => /\.mp4(\?|$)/i.test(u)) || f.media[0]);
+    const cookie2 = (f.cookies || []).filter((c) => /douyin|bytedance|snssdk|iesdouyin/i.test(c.domain || '')).map((c) => c.name + '=' + c.value).join('; ');
+    const headers2 = { 'User-Agent': f.ua, Referer: 'https://www.douyin.com/', Accept: '*/*', 'Accept-Encoding': 'identity' };
+    if (cookie2) headers2.Cookie = cookie2;
+    const idm = (String(f.finalUrl || job.url).match(/\/video\/(\d{8,})/) || [])[1] || '';
+    const file2 = 'douyin' + (idm ? ' [' + idm + ']' : '') + '.mp4';
+    setProgress('从已打开页面抓到视频直链，开始下载');
+    const target2 = path.join(dir, file2);
+    await getFollow(mediaUrl, headers2, 0, (res, resolve, reject) => {
+      const ws = fs.createWriteStream(target2);
+      res.on('error', (e) => { try { ws.destroy(); } catch (_) {} reject(e); });
+      res.pipe(ws); ws.on('finish', () => resolve()); ws.on('error', reject);
+    });
+    const size2 = fs.statSync(target2).size;
+    if (size2 < 300 * 1024) { try { fs.rmSync(target2, { force: true }); } catch (_) {} throw new Error('页面直链下载到的文件只有 ' + human(size2) + '，不像正常视频，已丢弃。原链接已保留，说「继续下载」重试。'); }
+    return { file: file2, size: size2, resolution: '', container: 'mp4', title: String(f.title || 'douyin').slice(0, 120) };
+  }
+  if (!f.detail) throw new Error('没有拿到这条视频的详情数据（可能被验证码/风控拦截）。请看聊天里的浏览器窗口：有验证码就手动完成，没登录就先登录抖音，然后说「继续下载」我用原链接接着下，不用重发链接。页面内容：' + (f.note || f.title || '空'));
   const wantId = (String(f.finalUrl || job.url).match(/\/video\/(\d{8,})/) || [])[1];
   const gotId = String(f.detail.aweme_id || f.detail.awemeId || '');
   if (wantId && gotId && wantId !== gotId) throw new Error('拿到的详情不是这条视频（要 ' + wantId + '，拿到 ' + gotId + '），已放弃');
@@ -285,8 +315,8 @@ async function imagesDownload(job, dir, setProgress) {
   if (!BR || !BR.sniffViaLive) throw new Error('服务器没有无头浏览器');
   setProgress('自动打开浏览器解析抖音图文');
   const f = await BR.sniffViaLive(job.owner, job.url, 18000, job.live);
-  if (!f) throw new Error('没能打开浏览器窗口来解析抖音页面（浏览器不可用，或你的浏览器窗口正被占用）。等当前操作结束后再发一次链接。');
-  if (!f.detail) throw new Error('没有拿到这条图文的详情数据（可能被验证码/风控拦截）。请看聊天里的浏览器窗口：有验证码就手动完成，没登录就先登录抖音，然后再发一次链接。页面内容：' + (f.note || f.title || '空'));
+  if (!f) throw new Error('浏览器解析页没打开（浏览器不可用）。原链接已保留，说「继续下载」我会用原链接重试，不用重发。');
+  if (!f.detail) throw new Error('没有拿到这条图文的详情数据（可能被验证码/风控拦截）。请看聊天里的浏览器窗口：有验证码就手动完成，没登录就先登录抖音，然后说「继续下载」我用原链接接着下，不用重发链接。页面内容：' + (f.note || f.title || '空'));
   const wantId = (String(f.finalUrl || job.url).match(/\/(?:note|video|slides)\/(\d{8,})/) || [])[1];
   const gotId = String(f.detail.aweme_id || f.detail.awemeId || '');
   if (wantId && gotId && wantId !== gotId) throw new Error('拿到的详情不是这条作品（要 ' + wantId + '，拿到 ' + gotId + '），已放弃');
@@ -504,9 +534,28 @@ async function start(args, owner, live) {
       let file = job.file;
       if (code === 0 && !file) { const fs2 = fs.readdirSync(dir).filter((f) => f !== 'cookies.txt' && !/\.(part|ytdl|tmp)$/i.test(f)); file = fs2[0] || ''; job.file = file; }
       if (code === 0 && file && fs.existsSync(path.join(dir, file))) { job.size = fs.statSync(path.join(dir, file)).size; await finishVideo(job); }
-      else { failJob(job, job.error || friendlyError(errBuf)); try { fs.rmSync(dir, { recursive: true, force: true }); } catch (__e) { /* [P0] 故意忽略：aegnt/aegnt-video 辅助操作失败不影响主流程 */ swallow('aegnt-video.rmSync', __e); } }
+      else { failJob(job, job.error || (friendlyError(errBuf) + (job.sniffError ? ' 浏览器抓取也试过：' + job.sniffError : '') + ' 原链接已保留，说「继续下载」我用原链接重试，不用重发。')); try { fs.rmSync(dir, { recursive: true, force: true }); } catch (__e) { /* [P0] 故意忽略：aegnt/aegnt-video 辅助操作失败不影响主流程 */ swallow('aegnt-video.rmSync', __e); } }
     });
   };
+  // 抖音优先浏览器抓取（已开页面复用/后台隔离页）：yt-dlp 对抖音常 403/要新鲜 cookies，
+  // 以前先跑 yt-dlp 失败再兜底，白等一轮还容易报「窗口被占用」。浏览器失败再换 yt-dlp 路径自动重试。
+  if (!audioOnly && isDouyin(url) && BR && BR.sniffViaLive) {
+    job.sniffTried = true;
+    (async () => {
+      try {
+        const r = await sniffDownload(job, dir, (t) => { job.progress = t; });
+        clearTimeout(killer);
+        Object.assign(job, r);
+        await finishVideo(job);
+      } catch (e) {
+        console.warn('[video] 抖音浏览器抓取失败，换 yt-dlp 路径：' + String((e && e.message) || e).slice(0, 200));
+        job.progress = '浏览器抓取没成，换服务器解析路径重试';
+        job.sniffError = String((e && e.message) || e).slice(0, 300);
+        if (job.state === 'running' && !job.timedOut) attempt();
+      }
+    })();
+    return job;
+  }
   attempt();
   return job;
 }
@@ -593,4 +642,4 @@ const TOOLS = [
   },
 ];
 
-module.exports = { NAMES, TOOLS, status, run, fileFor, playFor, latest, onSettled, INSTALL_HINT, classifyVideoUrl, assertVideoUrl };
+module.exports = { NAMES, TOOLS, status, run, fileFor, playFor, latest, onSettled, INSTALL_HINT, classifyVideoUrl, assertVideoUrl, normalizeDouyin, douyinId };

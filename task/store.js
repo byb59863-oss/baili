@@ -33,6 +33,7 @@ function create({ getPool, prefix = 'baili_' }) {
       try { await p.query(`ALTER TABLE ${T.tasks} ADD COLUMN conv VARCHAR(64) NOT NULL DEFAULT ''`); } catch (e) { if (!/duplicate column|exists/i.test(String((e && e.message) || ''))) throw e; }
       try { await p.query(`ALTER TABLE ${T.tasks} ADD COLUMN notified_at BIGINT NOT NULL DEFAULT 0`); await p.query(`UPDATE ${T.tasks} SET notified_at=updated_at`); } catch (e) { if (!/duplicate column|exists/i.test(String((e && e.message) || ''))) throw e; }   // 第一次加列：已有的任务都算「已通知」，不会一股脑涌进对话
       try { await p.query(`ALTER TABLE ${T.tasks} ADD COLUMN internal TINYINT NOT NULL DEFAULT 0`); } catch (e) { if (!/duplicate column|exists/i.test(String((e && e.message) || ''))) throw e; }   // 内部自测任务按来源隔离，不参与用户聊天汇报
+      try { await p.query(`ALTER TABLE ${T.tasks} ADD COLUMN images TEXT NULL`); } catch (e) { if (!/duplicate column|exists/i.test(String((e && e.message) || ''))) throw e; }   // 派活附带的用户图片短链接（JSON 数组，/chat-images/...）：执行员每轮带图，amend/resume 不丢
       // 事故中已经进入用户聊天的两条自测任务：按稳定任务 ID 前缀一次性迁移，不能靠标题/memo 关键词推断内部属性。
       await p.query(`UPDATE ${T.tasks} SET internal=1 WHERE id LIKE 'd7486e%' OR id LIKE '9ca902%'`);
       try { await p.query(`ALTER TABLE ${T.tasks} ADD COLUMN budget_lvl INT NOT NULL DEFAULT 0`); } catch (e) { if (!/duplicate column|exists/i.test(String((e && e.message) || ''))) throw e; }   // （已弃用，保留列）旧预算刹车档位
