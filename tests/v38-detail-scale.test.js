@@ -10,7 +10,8 @@ const PB = require('../aegnt/parallel-build.js');
 const DB = require('../aegnt/detail-budget.js');
 const K = require('../aegnt/three-kit');
 
-const THREE_SRC = fs.readFileSync(require('../aegnt/three-kit').THREE_VENDOR_PATH(), 'utf8');
+const HAS_THREE = K.threeAvailable();
+const THREE_SRC = HAS_THREE ? fs.readFileSync(K.THREE_VENDOR_PATH(), 'utf8') : '';
 
 function sandbox(extra) {
   const attrs = {}, errs = [];
@@ -127,7 +128,7 @@ test('batchParts：小件成批、大件 / 会动的部件单独一次；extract
 });
 
 // ---------- 浏览器内：自动合批 ----------
-test('KIT.mergeStatic：几百个小件合批后绘制调用大降、顶点与三角形数不变；会动的部件、镜像、InstancedMesh 不被破坏', () => {
+test('KIT.mergeStatic：几百个小件合批后绘制调用大降、顶点与三角形数不变；会动的部件、镜像、InstancedMesh 不被破坏', { skip: !HAS_THREE }, () => {
   const { ctx } = sandbox();
   const code = `
     var scene = new THREE.Scene(), roots = {}, mats = { a: new THREE.MeshStandardMaterial(), b: new THREE.MeshStandardMaterial() }, dyn = {}, asm = {};
@@ -155,7 +156,7 @@ test('KIT.mergeStatic：几百个小件合批后绘制调用大降、顶点与�
   assert.ok(out.capVerts > 0);
 });
 
-test('KIT.mergeStatic：网格总数低于阈值时原样不动（小模型保持每个部件独立）', () => {
+test('KIT.mergeStatic：网格总数低于阈值时原样不动（小模型保持每个部件独立）', { skip: !HAS_THREE }, () => {
   const { ctx } = sandbox();
   const out = run(ctx, `
     var scene = new THREE.Scene(), roots = {}, mat = new THREE.MeshStandardMaterial();
@@ -165,7 +166,7 @@ test('KIT.mergeStatic：网格总数低于阈值时原样不动（小模型保�
   assert.strictEqual(out.n, 20);
 });
 
-test('KIT.mergeStatic：镜像（负缩放）网格合批后三角形绕序翻转，法线朝外', () => {
+test('KIT.mergeStatic：镜像（负缩放）网格合批后三角形绕序翻转，法线朝外', { skip: !HAS_THREE }, () => {
   const { ctx } = sandbox();
   const out = run(ctx, `
     var scene = new THREE.Scene(), roots = {}, mat = new THREE.MeshStandardMaterial();
@@ -189,7 +190,7 @@ test('KIT.mergeStatic：镜像（负缩放）网格合批后三角形绕序翻�
 });
 
 // ---------- 浏览器内：近景探针 ----------
-test('近景探针：低段数圆柱（16 段）被测出棱面感，高段数（96 段）不误报；六角（6 段）视为有意；共面重叠测出闪面', () => {
+test('近景探针：低段数圆柱（16 段）被测出棱面感，高段数（96 段）不误报；六角（6 段）视为有意；共面重叠测出闪面', { skip: !HAS_THREE }, () => {
   const { ctx, attrs } = sandbox({ __BAILI_SHOT: 1 });
   run(ctx, `
     window.__BAILI_SHOT = 1;
@@ -216,7 +217,7 @@ test('近景探针：低段数圆柱（16 段）被测出棱面感，高段数�
   assert.ok(!issues.some((x) => x.partId === 'highcyl'));
 });
 
-test('近景探针：不在验收截图页（没有 __BAILI_SHOT）时不跑，用户自己打开的页面不受拖累', () => {
+test('近景探针：不在验收截图页（没有 __BAILI_SHOT）时不跑，用户自己打开的页面不受拖累', { skip: !HAS_THREE }, () => {
   const { ctx, attrs } = sandbox();
   run(ctx, `var scene = new THREE.Scene(); window.__partRoots = { a: (function () { var g = new THREE.Group(); g.add(new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 1, 8, 1), new THREE.MeshStandardMaterial())); scene.add(g); return g; })() };`);
   run(ctx, PB.PROBE_CODE);
@@ -224,7 +225,7 @@ test('近景探针：不在验收截图页（没有 __BAILI_SHOT）时不跑，�
   assert.ok(attrs['data-part-boxes'], '包围盒探针照常');
 });
 
-test('包围盒探针：部件超过 1500 个时只带有问题的 + 最大的 300 个，读回的 JSON 不会撑爆', () => {
+test('包围盒探针：部件超过 1500 个时只带有问题的 + 最大的 300 个，读回的 JSON 不会撑爆', { skip: !HAS_THREE }, () => {
   const { ctx, attrs } = sandbox();
   run(ctx, `var scene = new THREE.Scene(); window.__partRoots = {};
     for (var i = 0; i < 2000; i++) { var g = new THREE.Group(); var m = new THREE.Mesh(new THREE.BoxGeometry(0.01 + i * 1e-5, 0.01, 0.01), new THREE.MeshStandardMaterial()); m.position.set(i * 0.02, 0, 0); g.add(m); scene.add(g); window.__partRoots['p' + i] = g; }
@@ -236,7 +237,7 @@ test('包围盒探针：部件超过 1500 个时只带有问题的 + 最大的 3
 });
 
 // ---------- 规模：整条流水线（规划展开 → 成批写 → 拼装 → 真 three 里跑 → 探针 → 合批） ----------
-test('规模：一辆「车」 3 个总成 × 子总成 → 1500+ 个零件，成批写、拼装、真 three 里跑通，探针结果不被截断，合批后绘制调用降到几十', async () => {
+test('规模：一辆「车」 3 个总成 × 子总成 → 1500+ 个零件，成批写、拼装、真 three 里跑通，探针结果不被截断，合批后绘制调用降到几十', { skip: !HAS_THREE }, async () => {
   const SH = { getShellTemplate: () => require('fs').readFileSync(require('path').join(__dirname, 'fixtures', 'shell-hard-surface.html'), 'utf8') };
   const GEO = require('../aegnt/deterministic-geo');
   // 1) 顶层 3 个总成，每个 5 个子总成，每个子总成 100 个零件（假模型：确定性生成）

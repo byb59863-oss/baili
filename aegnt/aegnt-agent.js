@@ -2653,7 +2653,7 @@ function buildTools(deps, taskText, attachments, banned, opts) {
   const is3dTask = R3.isThreeDTask(taskText);
   const forceModel = !giveUp && R3.isSpecRoute(taskText);   // 只有要导出 glb 时才走规格（route3d.isSpecRoute）
   const specOffered = is3dTask && !giveUp && (forceModel || R3.wantsGlb(taskText));   // 规格工具只在需要时提供
-  const effBanned0 = forceModel ? new Set([...(banned || []), 'generate_html_page', 'generate_view']) : banned;
+  const effBanned0 = !giveUp && (forceModel || R3.wantsGlb(taskText)) ? new Set([...(banned || []), 'generate_html_page', 'generate_view']) : banned;
   // 3D 物体任务里，generate_image 只会出一张图、不是模型，用户没要图时不给它（之前规格连续失败后模型会退回生图）。
   const wantsPicture = IMAGE_WANT_RE.test(String(taskText || ''));
   const effBanned1 = (is3dTask && !wantsPicture) ? new Set([...(effBanned0 || []), 'generate_image']) : effBanned0;
@@ -4493,7 +4493,7 @@ ${financeTask ? `
 ## 项目文件（只读，路径相对项目根目录）
 ${projIndex}
 ` : ''}${browserSt.installed ? '' : `
-（提示：这一轮没有 browser 工具。原因：${browserSt.reason || '未知'}。用户要打开浏览器 / 网页测试时，如实说出这个原因；如果你有 server_ops 工具，先用它排查（例如在项目目录跑 node -e "console.log(require('./aegnt/aegnt-browser').status())"），能修就修，不要只说做不到。参考安装方法：${BR.INSTALL_HINT}）
+（提示：这一轮没有 browser 工具。原因：${browserSt.reason || '未知'}。用户要打开浏览器 / 网页测试时，如实说出这个原因；如果你有 server_ops 工具，先用它排查（例如在项目目录跑 node -e "console.log(require(process.cwd() + '/aegnt/aegnt-browser').status())"），能修就修，不要只说做不到。参考安装方法：${BR.INSTALL_HINT}）
 `}${attachNote}
 ${previousContext ? '\n同一段对话的历史（必须接上）：\n' + previousContext.slice(0, 11000) : ''}
 ${state._dialogueInjection || ''}${(browserSt.installed && state.owner) ? VAULT.section(state.owner) : ''}

@@ -17,6 +17,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const swallow = require('../core/swallow');
 const { AsyncLocalStorage } = require('async_hooks');
 const als = new AsyncLocalStorage();
 let axiosLib = null; try { axiosLib = require('axios'); } catch (_) { /* [P0] 故意忽略：aegnt/aegnt-media 辅助操作失败不影响主流程 */ }
@@ -547,7 +548,7 @@ async function saveVideoInner(url, dir) {
     fs.renameSync(tmp, fp);
     return { name, file: fp, size };
   } catch (e) {
-    try { fs.unlinkSync(tmp); } catch (_) {}
+    try { fs.unlinkSync(tmp); } catch (e) { swallow('media.download.cleanup', e); }
     throw e;
   }
 }

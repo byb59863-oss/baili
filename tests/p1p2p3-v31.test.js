@@ -10,6 +10,8 @@ const { EventEmitter } = require('node:events');
 const { StringDecoder } = require('node:string_decoder');
 
 const A = path.join(__dirname, '..', 'aegnt');
+const THREE_PATH = require('../aegnt/three-kit').THREE_VENDOR_PATH();
+const HAS_THREE = fs.existsSync(THREE_PATH);
 const SHELL_FIXTURE = require('fs').readFileSync(require('path').join(__dirname, 'fixtures', 'shell-hard-surface.html'), 'utf8');
 const SH = { getShellTemplate: () => SHELL_FIXTURE };   // 外壳骨架只作测试夹具（tests/fixtures），生产代码由模型现写外壳
 const PB = require(path.join(A, 'parallel-build'));
@@ -19,7 +21,7 @@ const GEO = require(path.join(A, 'deterministic-geo'));
 const RV = require(path.join(A, 'review-judge'));
 const CE = require(path.join(A, 'contract-enhance'));
 const { StageTracker } = require(path.join(A, 'stage-tracker'));
-const THREE_SRC = fs.readFileSync(require('../aegnt/three-kit').THREE_VENDOR_PATH(), 'utf8');
+const THREE_SRC = HAS_THREE ? fs.readFileSync(THREE_PATH, 'utf8') : '';
 
 // ---------- 工具：在 vm 里跑拼装后的页面 ----------
 function runPage(html) {
@@ -37,7 +39,7 @@ const part = (id, name, body) => ({ id, name, code: 'function(THREE, scene, K, D
 const box = (x, y, z, w, h, d) => 'var m = new THREE.Mesh(new THREE.BoxGeometry(' + [w, h, d] + '), new THREE.MeshBasicMaterial()); m.position.set(' + [x, y, z] + '); scene.add(m);';
 
 // ================= P1：拼装、探针、确定性几何检查 =================
-test('端到端（真 three.js）：模板 + 部件 + 探针 → 部件包围盒 → 几何检查抓出空部件 / 报错部件 / 悬空部件', () => {
+test('端到端（真 three.js）：模板 + 部件 + 探针 → 部件包围盒 → 几何检查抓出空部件 / 报错部件 / 悬空部件', { skip: HAS_THREE ? false : 'requires the separately installed three.js vendor bundle' }, () => {
   const parts = [
     part('body', '车身', box(0, 0.9, 0, 4, 1, 2)),
     part('wheel', '车轮', box(1, 0.4, 1, 0.8, 0.8, 0.3)),
@@ -61,7 +63,7 @@ test('端到端（真 three.js）：模板 + 部件 + 探针 → 部件包围盒
   assert.ok(!geo.some((g) => g.partId === 'body' || g.partId === 'wheel'), '正常部件不应被误报');
 });
 
-test('部件能拿到 C（色板）和 M（挂接点）', () => {
+test('部件能拿到 C（色板）和 M（挂接点）', { skip: HAS_THREE ? false : 'requires the separately installed three.js vendor bundle' }, () => {
   const html = PB.assemble(SH.getShellTemplate('default'), [
     part('a', 'A', 'var m = new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshBasicMaterial({ color: C.paint })); m.position.set(M.hook.position[0], M.hook.position[1], M.hook.position[2]); scene.add(m);'),
   ], {}, { palette: { paint: '#ff0000' }, mounts: { hook: { part: 'a', position: [2, 3, 4] } } });
@@ -188,8 +190,8 @@ function loadStream(axiosStub) {
   const src = fs.readFileSync(path.join(A, 'aegnt-agent.js'), 'utf8');
   const a = src.indexOf('async function drainErrorBody('), b = src.indexOf('// ---- 识图', a);
   assert.ok(a > 0 && b > a);
-  const f = new Function('axios', 'StringDecoder', 'Buffer', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'setImmediate', 'console', src.slice(a, b) + '\nreturn { bailianStream };');
-  return f(axiosStub, StringDecoder, Buffer, setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, console);
+  const f = new Function('axios', 'StringDecoder', 'Buffer', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'setImmediate', 'console', 'UC', src.slice(a, b) + '\nreturn { bailianStream };');
+  return f(axiosStub, StringDecoder, Buffer, setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, console, require('../core/usage-cost'));
 }
 function fakeAxios(script) {
   return { post: async (url, payload, cfg) => {

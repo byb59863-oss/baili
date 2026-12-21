@@ -248,6 +248,24 @@ test('数据库模式：账号档案存进数据库表，重启后能读回；�
   assert.strictEqual(C2.plan('u1', {}).cookies.length > 0, true);
 });
 
+test('配置 COOKIES_KEY 时数据库只保存 Cookie 密文，不写入明文主密钥行', async () => {
+  const previous = process.env.COOKIES_KEY;
+  process.env.COOKIES_KEY = crypto.randomBytes(32).toString('hex');
+  try {
+    const { C } = fresh();
+    C.importText('u1', exp([ck('auth_token', 'AAAAAAAAAAAAAAAA'), ck('twid', 'u%3D1')]));
+    const pool = fakePool();
+    await C.attachDb(pool, 'cookies_external_key');
+    await C.flush();
+    assert.ok(!pool.rows.has('master'));
+    assert.ok(/^[\w+/=.-]+$/.test(pool.rows.get('u:u1').v));
+    assert.ok(!pool.rows.get('u:u1').v.includes('AAAAAAAA'));
+  } finally {
+    if (previous === undefined) delete process.env.COOKIES_KEY;
+    else process.env.COOKIES_KEY = previous;
+  }
+});
+
 test('数据库写失败时退回写文件，不丢登录态', async () => {
   const { C, dir } = fresh();
   const pool = fakePool();

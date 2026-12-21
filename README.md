@@ -13,16 +13,23 @@ Baili 是一个自托管的 AI 聊天 + Agent 任务平台（Node.js / CommonJS�
 
 要求：Node.js ≥ 22、MySQL 8（或 MariaDB）、一台能跑 Chrome 的 Linux 服务器（任务浏览器需要）。
 
+生产服务必须以 `www` 用户运行，且只绑定 `127.0.0.1:3000`；`server.js` 会拒绝 root 启动。建议使用仓库里的 systemd 单元，见 [`docs/deployment.md`](docs/deployment.md)。systemd 会在进程意外退出后自动重启。
+
 ```bash
 git clone <this-repo> baili && cd baili
 npm ci --ignore-scripts        # 依赖装在项目目录；生产环境也可装在上层目录
-cp .env.example .env           # 按注释填写；密钥各自随机生成、至少 32 位
+cp .env.example .env           # 本地开发用；生产建议把环境变量放在 /etc/baili/baili.env
 # 必填：DB_*（MySQL）、SESSION_SECRET、OWNER_EMAIL（你的 Google 邮箱 = 开发者账号）
-node server.js                 # 默认监听 3000，前面套 nginx 反代 + HTTPS
+node server.js                 # 仅作为非 root 的 www 用户运行；默认监听 127.0.0.1:3000
 ```
 
 数据目录默认在项目同级的 `baili-data/`（不在源码目录里），打包/更新源码不会带上用户数据。
 `.env` 绝不要提交到任何仓库；发布前可跑 `node scripts/pack-check.js <目录>` 做密钥/私有文件扫描。
+生产环境设置独立 32 字节十六进制 `COOKIES_KEY`，避免数据库中保存解密密钥；已有登录态的迁移与备份说明见部署文档。
+
+上下文控制会在每轮 `[ctx]` 日志中记录工具定义、历史/返回字数及提供商回报的实际输入 token；日志同时显示按需延迟加载工具定义前后的字符差值。token 数以模型接口实际 usage 为准，不把字符换算冒充实测 token。
+
+优化依据：ReAct（推理与行动交替，Yao et al., 2022, [arXiv:2210.03629](https://arxiv.org/abs/2210.03629)）、Reflexion（基于反馈的自我修正，Shinn et al., 2023, [arXiv:2303.11366](https://arxiv.org/abs/2303.11366)）、MemGPT（分层上下文/记忆管理，Packer et al., 2023, [arXiv:2310.08560](https://arxiv.org/abs/2310.08560)）、WebArena（浏览器任务评估，Zhou et al., 2023, [arXiv:2307.13854](https://arxiv.org/abs/2307.13854)）及 NIST AES-GCM 规范（[SP 800-38D](https://csrc.nist.gov/pubs/sp/800/38/d/final)）。引用用于说明设计依据，不代表本次已运行这些论文的完整基准。
 
 ## 数据安全声明（重要）
 

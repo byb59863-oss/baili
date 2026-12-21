@@ -174,7 +174,7 @@ maybe('edit_html_page（3D，改了脚本）：截三视图；没有看图模型
   const { deps, shots } = setupEdit(t);
   const art = { type: 'html', filename: 'truck-3d.html', content: THREE_HTML('const a = 1;'), quality: { passed: true } };
   const state = { artifacts: [art], owner: 'u1' };
-  const out = JSON.parse(await A.executeTool(deps, 'm', 'edit_html_page', { filename: 'truck-3d.html', edits: [{ old_str: 'const a = 1;', new_str: 'const a = 2;' }] }, '做一个牵引车', () => {}, state));
+  const out = JSON.parse(await A.executeTool(deps, 'm', 'edit_html_page', { filename: 'truck-3d.html', edits: [{ old_str: 'const a = 1;', new_str: 'const a = 2;' }] }, '做一个牵引车网页', () => {}, state));
   assert.equal(out.ok, true, JSON.stringify(out));
   assert.equal(out.visual.status, 'skipped');
   assert.match(out.visual.reason, /看图|模型/);
@@ -192,7 +192,7 @@ maybe('edit_html_page（3D，只改了标记）：不重新验收模型，也不
   const { deps, shots } = setupEdit(t);
   const art = { type: 'html', filename: 'truck-3d.html', content: THREE_HTML('const a = 1;'), quality: { passed: true } };
   const state = { artifacts: [art], owner: 'u1' };
-  const out = JSON.parse(await A.executeTool(deps, 'm', 'edit_html_page', { filename: 'truck-3d.html', edits: [{ old_str: '<div id="ui">UI</div>', new_str: '<div id="ui">UI 面板</div>' }] }, '做一个牵引车', () => {}, state));
+  const out = JSON.parse(await A.executeTool(deps, 'm', 'edit_html_page', { filename: 'truck-3d.html', edits: [{ old_str: '<div id="ui">UI</div>', new_str: '<div id="ui">UI 面板</div>' }] }, '做一个牵引车网页', () => {}, state));
   assert.equal(out.ok, true, JSON.stringify(out));
   assert.equal(out.visual.status, 'not_needed');
   assert.match(out.note, /脚本没动/);
@@ -205,7 +205,7 @@ maybe('edit_html_page（3D，截图失败）：如实说明原因，页面仍按
   const { deps } = setupEdit(t, { failShots: true });
   const art = { type: 'html', filename: 'truck-3d.html', content: THREE_HTML('const a = 1;'), quality: { passed: true } };
   const state = { artifacts: [art], owner: 'u1' };
-  const out = JSON.parse(await A.executeTool(deps, 'm', 'edit_html_page', { filename: 'truck-3d.html', edits: [{ old_str: 'const a = 1;', new_str: 'const a = 3;' }] }, '做一个牵引车', () => {}, state));
+  const out = JSON.parse(await A.executeTool(deps, 'm', 'edit_html_page', { filename: 'truck-3d.html', edits: [{ old_str: 'const a = 1;', new_str: 'const a = 3;' }] }, '做一个牵引车网页', () => {}, state));
   // 浏览器整体不可用时验收本身会给出环境超时/出错：只要求不假装看过
   if (out.ok) {
     assert.equal(out.visual.status, 'skipped');

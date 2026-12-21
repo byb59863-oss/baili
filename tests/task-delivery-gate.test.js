@@ -11,7 +11,7 @@ test('明确要求给用户的 HTML 游戏必须有成功交付记录', () => {
 });
 
 test('下载电子书给我必须完成交付而不只是下载', () => {
-  const r = deliveryStatus([{ tool: 'download_to_library', ok: true }], [], '下载电子书给我', '下载电子书');
+  const r = deliveryStatus([{ tool: 'download_video', ok: true }], [], '下载电子书给我', '下载电子书');
   assert.equal(r.required, true);
   assert.equal(r.succeeded, false);
 });
@@ -117,6 +117,15 @@ test('精简后台上下文保留授权、定时和接管边界', () => {
     [step], step, [], true, false, true,
   );
   assert.doesNotMatch(needsApproval, /此步骤已获用户授权/);
+  assert.match(needsApproval, /不得进行任何对外操作/);
+  assert.doesNotMatch(needsApproval, /用户已授权/);
+
+  const needsApprovalFull = stepPrompt(
+    { prompt: '清理服务器项目文件和垃圾备份', ask_before: true },
+    [step], step, [], true, true, false,
+  );
+  assert.match(needsApprovalFull, /不得执行服务器操作/);
+  assert.doesNotMatch(needsApprovalFull, /都已授权|用户已授权/);
 });
 
 test('任务交付规则不会把外部文件下载误导为仅给下载卡片', () => {

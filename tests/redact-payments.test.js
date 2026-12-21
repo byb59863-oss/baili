@@ -35,7 +35,8 @@ test('结果真实性：无页面证据的校验失败断言改述未确认', ()
   const r = verifyResultClaim('卡号校验失败，请换一张卡。', [{ tool: 'browser', args: JSON.stringify({ actions: [{ type: 'form_fill' }] }), out: '"validationMessages":[]' }]);
   assert.match(r.text, /未确认/); assert.ok(r.corrected.length);
   const ok = verifyResultClaim('页面提示卡号不完整。', [{ tool: 'browser', args: '{}', out: '"validationMessages":["卡号不完整"]' }]);
-  assert.equal(ok.corrected.length, 0);
+  assert.ok(ok.corrected.length, '非结构化工具返回不能证明卡号字段校验失败');
+  assert.match(ok.text, /未确认/);
   const sub = verifyResultClaim('已支付成功。', [{ tool: 'browser', args: JSON.stringify({ actions: [{ type: 'form_fill' }] }), out: 'filled' }]);
   assert.match(sub.text, /未确认/);
 });

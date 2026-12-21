@@ -10,6 +10,7 @@
  * 值是模型 key 的逗号列表，例如 AEGNT_TIER_PRO=bl_k3,bl_dsv4pro
  */
 'use strict';
+const swallow = require('../core/swallow');
 
 // think: 'hybrid' = 用 enable_thinking 开关；'always' = 只能思考（不传参数）；null = 不支持思考
 const BL = (id, label, tier, think) => ({ provider: 'bailian', id, label, tier, think: think || null, agent: true });
@@ -161,8 +162,8 @@ function saveDead() {
     try {
       const now = Date.now(), out = {};
       for (const [k, d] of dead) if (d.until > now && ['quota', 'model'].includes(d.kind)) out[k] = d;
-      require('fs').writeFile(deadFile, JSON.stringify(out), () => {});
-    } catch (_) { /* 落盘失败不影响主流程 */ }
+      require('fs').writeFile(deadFile, JSON.stringify(out), (e) => { if (e) swallow('models.saveDead', e); });
+    } catch (e) { swallow('models.saveDead', e, { level: 'error' }); }
   }, 300);
   if (deadSaveTimer.unref) deadSaveTimer.unref();
 }

@@ -2,7 +2,7 @@
 
 // Detect visible human-verification challenges. This module only detects and
 // routes the page to a human; it never attempts to solve or submit a challenge.
-const TEXT_RE = /(依次点击|按顺序点击|点击.{0,10}(?:图中|图片中|下图)|请在.{0,12}(?:下图|图片|图中).{0,12}(?:点击|选择)|点选图片|选择所有.{0,10}(?:图片|图块)|选中所有.{0,10}(?:图片|图块)|拖动.{0,8}(?:滑块|拼图)|向右滑动.{0,8}(?:完成|验证)|请完成.{0,8}(?:人机|图形|安全)?验证|人机验证|图形验证|验证你是人类|captcha|hcaptcha|recaptcha|geetest)/i;
+const TEXT_RE = /(依次点击|按顺序点击|点击.{0,10}(?:图中|图片中|下图)|请在.{0,12}(?:下图|图片|图中).{0,12}(?:点击|选择)|点选图片|选择所有.{0,10}(?:图片|图块)|选中所有.{0,10}(?:图片|图块)|拖动.{0,8}(?:滑块|拼图)|向右滑动.{0,8}(?:完成|验证)|请完成.{0,8}(?:人机|图形|安全)?验证|人机验证|图形验证|验证你是人类|(?:complete|solve|verify|enter).{0,24}(?:the\\s+)?captcha|captcha.{0,24}(?:challenge|verification|required|to continue)|hcaptcha.{0,24}(?:challenge|verification)|recaptcha.{0,24}(?:challenge|verification)|geetest.{0,24}(?:challenge|verification))/i;
 const ATTR_RE = /(captcha|hcaptcha|recaptcha|geetest|yidun|nc[-_]?captcha)/i;
 const SAFE_ACTIONS = new Set([
   'screenshot', 'elements', 'read_reply', 'read_text', 'get_reply',

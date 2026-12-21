@@ -60,10 +60,11 @@ test('规划器：模型给字符串 id 时依赖关系不丢', () => {
 
 test('登录会话：服务端过期，旧 Cookie 过渡期放行', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
-  const cut = src.slice(src.indexOf('function b64u('), src.indexOf('function parseCookies('));
+  const cut = src.slice(src.indexOf('function fromB64u('), src.indexOf('function parseCookies('));
+  const { b64u } = require('../core/util');
   const KEYS = require('../core/keys');
   KEYS.init('k');
-  const api = new Function('crypto', 'SESSION_SECRET', 'SESSION_MAX_AGE', 'KEYS', 'SESSION_REVOKE_BEFORE', 'DEV_SESSION_MAX_AGE', 'isDevEmail', cut + 'return { signSession, verifySession };')(require('crypto'), 'k', 100, KEYS, 0, 86400, () => false);
+  const api = new Function('b64u', 'SESSION_MAX_AGE', 'KEYS', 'SESSION_REVOKE_BEFORE', 'DEV_SESSION_MAX_AGE', 'isDevEmail', cut + 'return { signSession, verifySession };')(b64u, 100, KEYS, 0, 86400, () => false);
   const now = Math.floor(Date.now() / 1000);
   assert.ok(api.verifySession(api.signSession({ sub: '1' })).iat >= now - 1);
   assert.strictEqual(api.verifySession(api.signSession({ sub: '1', iat: now - 101 })), null);

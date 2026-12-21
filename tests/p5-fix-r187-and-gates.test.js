@@ -66,7 +66,7 @@ test('verifyHtmlRuntime：真正的相对路径图片仍然拦', () => {
   assert.ok((agent.verifyHtmlRuntime(html2).issues || []).some((x) => /相对路径/.test(x)));
 });
 
-test('KIT.smoothNormals：传 Mesh / Group / 数组 / undefined 都不抛错', () => {
+test('KIT.smoothNormals：传 Mesh / Group / 数组 / undefined 都不抛错', { skip: !K3.threeAvailable() }, () => {
   const vm = require('node:vm');
   const fs = require('node:fs');
   const path = require('node:path');
@@ -82,7 +82,7 @@ test('KIT.smoothNormals：传 Mesh / Group / 数组 / undefined 都不抛错', (
     return KIT.smoothNormals(new THREE.BoxGeometry(1,1,1)).attributes.normal.count;
   })()`, sb);
   assert.equal(r, 24);
-}, { skip: !K3.threeAvailable() });
+});
 
 test('部件预检：canvas 程序贴图（createImageData）不再被当成运行错误；真错误仍然报', { skip: !K3.threeAvailable() }, () => {
   const ok = { id: 'rails', code: 'function(THREE,g,K){var c=document.createElement("canvas");c.width=64;c.height=64;var x=c.getContext("2d");var im=x.createImageData(64,64);x.putImageData(im,0,0);var t=new THREE.CanvasTexture(c);g.add(new THREE.Mesh(new THREE.BoxGeometry(1,1,1),new THREE.MeshStandardMaterial({map:t})));}' };

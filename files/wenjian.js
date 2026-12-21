@@ -274,7 +274,7 @@ async function putInner(owner, o, maxBytes) {
   await fs.promises.mkdir(path.dirname(fp), { recursive: true });
   // 异步拷贝：此前 copyFileSync/writeFileSync 拷 100MB+ 的 APK 时整个服务（聊天/发文件）一起卡住
   if (o.srcPath) await fs.promises.copyFile(o.srcPath, fp); else await fs.promises.writeFile(fp, o.buf);
-  if (fs.statSync(fp).size !== size) { try { fs.unlinkSync(fp); } catch (_) {} throw bad('文件在保存时被改动了，请重新下载一次', 409); }
+  if (fs.statSync(fp).size !== size) { try { fs.unlinkSync(fp); } catch (e) { swallow('wenjian.removeChangedUpload', e); } throw bad('文件在保存时被改动了，请重新下载一次', 409); }
   const now = Date.now();
   try {
     await p.query(`INSERT INTO ${T.files} (id,owner_key,kind,name,mime,size,sha,source,created_at,tier,tier_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
@@ -491,7 +491,7 @@ async function makeThumbInner(id, srcPath, view) {
     else await img.resize(256, 256, { fit: 'cover' }).jpeg({ quality: 70 }).toFile(tmp);
     fs.renameSync(tmp, out);
     return out;
-  } catch (e) { if (tmp) { try { fs.unlinkSync(tmp); } catch (_) {} } return null; }
+  } catch (e) { if (tmp) { try { fs.unlinkSync(tmp); } catch (cleanupError) { swallow('wenjian.thumbnail.cleanup', cleanupError); } } return null; }
   finally { thumbBusy--; const w = thumbWait.shift(); if (w) w(); }
 }
 /* 视频封面：服务器 ffmpeg 抽一帧缓存成小 jpg（此前手机浏览器自己下载视频片段截帧，
@@ -526,9 +526,9 @@ async function makePosterInner(id, srcPath) {
       { timeout: 30000 }, (e) => (e ? reject(e) : resolve())));
     try { await grab(0); } catch (_) { await grab(0.5); }
     fs.renameSync(tmp, out);
-    if (meta) { meta.posterV = 2; metaCache.set(id, meta); try { fs.writeFileSync(path.join(THUMB_DIR, id + '.meta.json'), JSON.stringify(meta)); } catch (_) {} }
+    if (meta) { meta.posterV = 2; metaCache.set(id, meta); try { fs.writeFileSync(path.join(THUMB_DIR, id + '.meta.json'), JSON.stringify(meta)); } catch (e) { swallow('wenjian.posterMeta.write', e, { level: 'error' }); } }
     return out;
-  } catch (e) { if (tmp) { try { fs.unlinkSync(tmp); } catch (_) {} } return null; }
+  } catch (e) { if (tmp) { try { fs.unlinkSync(tmp); } catch (cleanupError) { swallow('wenjian.poster.cleanup', cleanupError); } } return null; }
   finally { posterBusy--; const w2 = posterWait.shift(); if (w2) w2(); }
 }
 function posterDur(id) {
@@ -548,16 +548,16 @@ function faststartIfNeeded(id, fp) {
   const tmp = fp + '.fs' + crypto.randomBytes(3).toString('hex') + '.mp4';
   const c = require('child_process').spawn('nice', ['-n', '19', 'ffmpeg', '-nostdin', '-y', '-v', 'error', '-i', fp,
     '-c', 'copy', '-movflags', '+faststart', tmp], { stdio: 'ignore' });
-  const t = setTimeout(() => { try { c.kill('SIGKILL'); } catch (_) {} }, 10 * 60 * 1000);
-  c.on('error', () => { clearTimeout(t); try { fs.unlinkSync(tmp); } catch (_) {} });
+  const t = setTimeout(() => { try { c.kill('SIGKILL'); } catch (e) { swallow('wenjian.faststart.kill', e); } }, 10 * 60 * 1000);
+  c.on('error', (e) => { clearTimeout(t); swallow('wenjian.faststart.spawn', e); try { fs.unlinkSync(tmp); } catch (cleanupError) { swallow('wenjian.faststart.cleanup', cleanupError); } });
   c.on('close', async (code) => {
     clearTimeout(t);
     try {
-      if (code !== 0 || !(fs.statSync(tmp).size > 10240)) { try { fs.unlinkSync(tmp); } catch (_) {} return; }
+      if (code !== 0 || !(fs.statSync(tmp).size > 10240)) { try { fs.unlinkSync(tmp); } catch (e) { swallow('wenjian.faststart.invalidOutput', e); } return; }
       fs.renameSync(tmp, fp);
       const p = await pool();
       await p.query('UPDATE ' + T.files + ' SET size=? WHERE id=?', [fs.statSync(fp).size, id]);
-    } catch (_) { try { fs.unlinkSync(tmp); } catch (_) {} }
+    } catch (e) { swallow('wenjian.faststart.finish', e); try { fs.unlinkSync(tmp); } catch (cleanupError) { swallow('wenjian.faststart.cleanup', cleanupError); } }
   });
 }
 /* ===== Claude P0：meta 探测 + 三档转码 ===== */
@@ -586,9 +586,9 @@ function probeMeta(id, srcPath) {
           dur: Math.round(Number(fmt.duration) || 0), posterV: (metaOf(id) || {}).posterV || 0 };
         fs.mkdirSync(THUMB_DIR, { recursive: true });
         fs.writeFileSync(path.join(THUMB_DIR, id + '.meta.json'), JSON.stringify(m));
-        if (m.dur) { durCache.set(id, m.dur); try { fs.writeFileSync(path.join(THUMB_DIR, id + '.dur'), String(m.dur)); } catch (_) {} }
+        if (m.dur) { durCache.set(id, m.dur); try { fs.writeFileSync(path.join(THUMB_DIR, id + '.dur'), String(m.dur)); } catch (e) { swallow('wenjian.duration.write', e); } }
         metaCache.set(id, m);
-      } catch (_) {}
+      } catch (e) { swallow('wenjian.meta.probe', e); }
       metaJobs.delete(id); resolve(m);
     });
   });
@@ -664,7 +664,7 @@ async function transcodeTiers(id, srcPath) {
   });
   for (const t of Object.keys(tmps)) {
     try { if (fs.statSync(tmps[t]).size > 10240) fs.renameSync(tmps[t], tierPath(id, t)); else fs.unlinkSync(tmps[t]); }
-    catch (_) { try { fs.unlinkSync(tmps[t]); } catch (_) {} }
+    catch (e) { swallow('wenjian.transcode.finish', e); try { fs.unlinkSync(tmps[t]); } catch (cleanupError) { swallow('wenjian.transcode.cleanup', cleanupError); } }
   }
   D.log('[文件库] L档转码 ' + id + ' ' + want.join('/') + ' 用时' + Math.round((Date.now() - t0) / 1000) + 's');
 }
