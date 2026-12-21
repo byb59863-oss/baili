@@ -417,7 +417,7 @@ function stepPrompt(task, steps, step, files, allowHandoff, developer, compact) 
   return L.filter(Boolean).join('\n\n');
 }
 
-function createEngine({ store, runModel, now = Date.now, maxRunning = 3, perUser = 1, devPerUser = 10, isDeveloper = () => false, preflight = null, allowHandoff = true, tickMs = 3000, beatMs = 5000, log = () => {}, liveAlive = () => false, releaseLive = () => {}, closeLive = async () => {}, loadGate = null, maxRunningCeil = 0, maxRunningFloor = 2, adaptMs = 15000, preopen = null }) {
+function createEngine({ store, runModel, now = Date.now, maxRunning = 3, perUser = 1, devPerUser = 10, isDeveloper = () => false, preflight = null, allowHandoff = true, tickMs = 3000, beatMs = 5000, log = () => {}, liveAlive = () => false, liveForTask = null, releaseLive = () => {}, closeLive = async () => {}, loadGate = null, maxRunningCeil = 0, maxRunningFloor = 2, adaptMs = 15000, preopen = null }) {
   // 动态并发：全站同时跑的普通任务数不再是死数字。有压力（刚撞限流 / 排队长 / 每分钟请求数快满）时每 adaptMs 降 1（不打断已经在跑的，
   // 只是不再放新的进来）；没压力且还有任务在排队时每 adaptMs 升 1，最多到 maxRunningCeil。loadGate 没接 = 固定 maxRunning（旧行为）。
   const dyn = { max: maxRunning, moved: 0, wantMore: false };
@@ -525,10 +525,17 @@ function createEngine({ store, runModel, now = Date.now, maxRunning = 3, perUser
     }
     catch (e) { log('[task] 收尾浏览器窗口失败：' + e.message); }
   }
-  function liveOf(id) { const l = lives.get(id); if (!l) return null; if (!liveAlive(l.sid)) { lives.delete(id); return null; } return l; }
+  function liveOf(id, sub) {
+    const l = lives.get(id);
+    if (l && liveAlive(l.sid)) return l;
+    if (l) lives.delete(id);
+    // emit 丢了 / 预开先于 lives 记录时：按窗口租约反查存活会话，feed 照样带 live，前端能订阅画面
+    if (sub && typeof liveForTask === 'function') { try { const f = liveForTask(String(sub), String(id)); if (f && f.sid && liveAlive(f.sid)) { lives.set(id, f); return f; } } catch (_) { /* 反查失败就当没窗口 */ } }
+    return null;
+  }
   /** 页面实时跳动用：运行中还没落库的那几秒、浏览器窗口、是否正在等你接管 */
   function extra(t) {
-    const r = runners.get(t.id), l = liveOf(t.id), inCall = !!(r && r.inCall);
+    const r = runners.get(t.id), l = liveOf(t.id, t.user_sub), inCall = !!(r && r.inCall);
     return { ticking: inCall, secExtra: inCall && r.beatAt ? Math.max(0, Math.floor((now() - r.beatAt) / 1000)) : 0, live: l, handoff: !!(r && r.handoff), progress: inCall ? (r.progress || '') : '', liveTok: inCall ? Math.max(0, Number(r.liveTok) || 0) : 0 };
   }
 
@@ -843,10 +850,15 @@ function createEngine({ store, runModel, now = Date.now, maxRunning = 3, perUser
   /** 删任务（包括正在执行的）：先让执行停下，最多等 2.5 秒让它收尾，再删库；收尾慢的（模型调用还没返回）先删，等它真正结束后再扫一遍，不留下残余的步骤 / 日志 / 文件 */
   async function removeTask(id) {
     const r = runners.get(id);
+    const before = await store.get(id).catch(() => null);
+    const sub = (before && before.user_sub) || (r && r.sub) || '';
     if (r) {
       r.deleted = true; stopRunner(id);
       if (r.promise) await Promise.race([r.promise.catch(() => {}), new Promise((ok) => { const h = setTimeout(ok, 2500); if (h.unref) h.unref(); })]);
     }
+    // 立刻释放浏览器窗口租约：执行器可能还卡在模型/浏览器调用里，等它自然结束才释放会让后续任务全排队没画面
+    lives.delete(id);
+    if (sub) { try { await closeLive(String(sub), id); } catch (_) { /* 租约已经没了 */ } }
     await store.remove(id);
     const again = runners.get(id);
     if (again && again.promise) again.promise.catch(() => {}).then(() => store.remove(id)).catch((e) => log('[task] 扫尾删除失败：' + e.message));

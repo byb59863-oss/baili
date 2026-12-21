@@ -6282,6 +6282,7 @@ const taskEngine = taskEngineLib.createEngine({
   isDeveloper: (t) => { try { return isDeveloperSession(JSON.parse(t.session)); } catch (_) { return false; } },   // 只看 email，slimSession 保留了它
   // 后台任务的浏览器窗口（编号 2）：任务结束 / 暂停时关掉；用户暂停时把「等你接管」的等待放掉
   liveAlive: (sid) => { const s = aegntLive.get(sid); return !!(s && !s.closed); },
+  liveForTask: (sub, taskId) => { const slot = taskSlots.slotOf(String(sub), String(taskId)); if (!slot) return null; const s = aegntLive.byOwner(String(sub), slot); return s && !s.closed ? { sid: s.id, slot: s.slot, w: s.vw, h: s.vh, mode: s.touch ? 'mobile' : 'desktop' } : null; },
   releaseLive: (sid) => { try { const s = aegntLive.get(sid); if (s && s.taken) s.userGive(); } catch (_) { /* 窗口已经没了 */ } },
   // 预开浏览器：任务原话里认出网址/站点就先把窗口拉起来加载页面，不等执行员模型想完（画面几秒内出现）
   preopen: async (task, emit) => {

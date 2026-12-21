@@ -13,7 +13,7 @@
   const lsSet = (o) => { try { const k = Object.keys(o); if (k.length > 200) k.slice(0, k.length - 200).forEach((x) => delete o[x]); localStorage.setItem(LS, JSON.stringify(o)); } catch (_) { /* 存不了就算了：只影响跨刷新的对话匹配 */ } };
 
   const STATUS = { queued: '排队中', running: '', waiting: '等待中', confirm: '等你确认' };
-  const S = { active: [], timer: 0, busyPoll: false, delivered: new Set(), firstSeen: new Map(), hot: 0 };
+  const S = { active: [], timer: 0, busyPoll: false, delivered: new Set(), firstSeen: new Map(), hot: 0, liveAutoShown: new Set() };
 
   // ---------- 进度小条（输入框上方，一行一件，最多 3 件） ----------
   const strip = document.createElement('div');
@@ -246,6 +246,14 @@
       for (const t of act.concat(notices)) if (!S.firstSeen.has(t.id)) S.firstSeen.set(t.id, now);
       S.active = act;
       paint(act.filter(mine), f.tps);
+      // 任务在用浏览器就自动弹画面（每个会话只自动弹一次；用户收起后不重弹，新会话再弹）
+      for (const t of act.filter(mine)) {
+        const lv = t && t.live;
+        if (lv && lv.sid && !S.liveAutoShown.has(lv.sid) && window.__showLiveWin) {
+          S.liveAutoShown.add(lv.sid);
+          try { window.__showLiveWin(lv); } catch (_) { /* 弹窗失败不影响轮询 */ }
+        }
+      }
       if (act.length || notices.length || now < S.hot) next = 4000;
       if (typeof busy !== 'undefined' && busy) { next = 2500; return; }   // 这一刻正在收一条回复：结果等它收完再发，不插队
       for (const n of notices) {
