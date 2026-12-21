@@ -5970,8 +5970,10 @@ function rebuildSession(stored) {
   return payload;
 }
 // ---------- 对话员（前台）→ 执行员（后台任务引擎） ----------
-/** 执行对话员回复里的指令：派活 / 停止 / 继续 / 同意。返回去掉标记后的回复文字 + 新派出的任务 */
-async function museDispatch(sess, body, rawText, allMessages, museList, model) {
+/** 执行对话员回复里的指令：派活 / 停止 / 继续 / 同意。返回去掉标记后的回复文字 + 新派出的任务。
+ *  主路径 = 对话员最后一行的结构化动作字段【动作：…】（语义归模型，代码只解析 / 校验 / 执行）；短语正则只是字段缺失 / 对不上时的兜底。
+ *  opts.repair（可选）：async ({ system, user }) => 模型回复文字。动作字段和回复对不上时，让前台模型按语义补一次；不传也行，代码兜底保证不静默落空。 */
+async function museDispatch(sess, body, rawText, allMessages, museList, model, opts) {
   const ex = frontAgent.extract(rawText, museList);
   {   // 只说没做：回复里答应了「我去…」却没写派活标记，按用户原话补派一件
     const lastUser = [...(Array.isArray(allMessages) ? allMessages : [])].reverse().find((m) => m && m.role === 'user');
@@ -6025,9 +6027,11 @@ async function museDispatch(sess, body, rawText, allMessages, museList, model) {
     }
   }
   const conv = String(body.convId || body.convKey || '').slice(0, 64);
+  let gateDropped = [];   // 派活关口丢弃 / 并入的原因，动作对账要用（并入已有任务不算落空）
   {   // 统一派活关口：纯确认语不新建、指代已有任务的丢弃、相似任务并入；「先问我」只认用户亲口说的
     const lu = [...(Array.isArray(allMessages) ? allMessages : [])].reverse().find((m) => m && m.role === 'user');
     const g = frontAgent.gateSpawns(ex, { list: museList, conv, userText: lu && lu.content, history: (Array.isArray(allMessages) ? allMessages : []).slice(0, -1), currentSite: currentSiteOf(sess.sub, (Array.isArray(allMessages) ? allMessages : []).slice(0, -1)) });
+    gateDropped = g.dropped;
     if (g.dropped.length || g.approved.length) console.warn('[muse] 派活关口：丢弃/并入 ' + JSON.stringify(g.dropped) + '，批准 ' + JSON.stringify(g.approved));
     const an = frontAgent.anchorSpawns(ex, lu && lu.content);   // 大脑只传令：用户原话钉进任务，不许缩水
     if (an.anchored || an.widened) console.warn('[muse] 派活说明已对齐用户原话：钉入 ' + an.anchored + '，纠正缩水 ' + an.widened);
@@ -6060,6 +6064,30 @@ async function museDispatch(sess, body, rawText, allMessages, museList, model) {
       }
     }
   }
+  let plan = { promised: false, reason: '' };
+  {   // 动作字段对账：模型最后一行声明的【动作：…】和实际会执行的对不上（答应了却 none / dispatch 没派活标记 / continue 没有效编号）时，不许静默什么都不做
+    const lu3 = [...(Array.isArray(allMessages) ? allMessages : [])].reverse().find((m) => m && m.role === 'user');
+    const rctx = { list: museList, conv, userText: String((lu3 && lu3.content) || '').replace(/^【情绪[:：][^】]*】\s*/, '').trim(), dropped: gateDropped };
+    plan = frontAgent.reconcileAction(ex, rctx);
+    if (plan.repair && opts && typeof opts.repair === 'function') {   // 可选：让前台模型按语义补一次动作字段（不靠词表）；补回来的指令照样过派活关口
+      try {
+        const fixed = await opts.repair(frontAgent.buildRepairRequest(ex, { list: museList, messages: allMessages, reason: plan.repair }));
+        if (fixed && frontAgent.mergeRepair(ex, frontAgent.extract(String(fixed), museList))) {
+          const hist3 = (Array.isArray(allMessages) ? allMessages : []).slice(0, -1);
+          gateDropped = frontAgent.gateSpawns(ex, { list: museList, conv, userText: rctx.userText, history: hist3, currentSite: currentSiteOf(sess.sub, hist3) }).dropped;
+          frontAgent.anchorSpawns(ex, rctx.userText);
+          console.warn('[muse] 动作字段已由模型补正（' + plan.repair + '）→ ' + (ex.action ? ex.action.type : '?'));
+        }
+      } catch (e) { console.warn('[muse] 动作补正调用失败，走状态兜底：' + e.message); }
+      plan = frontAgent.reconcileAction(ex, Object.assign(rctx, { repaired: true, dropped: gateDropped }));
+    } else if (plan.repair) console.warn('[muse] 动作字段与回复对不上（' + plan.repair + '），museDispatch 没收到 opts.repair，只能走状态兜底');
+    for (const id of plan.resume) if (!ex.resume.includes(id)) ex.resume.push(id);   // 状态兜底：同一对话里有可继续的任务，就恢复它
+    if (plan.resume.length) {
+      console.warn('[muse] 动作与回复对不上（' + plan.reason + '），按任务状态恢复：' + plan.resume[0]);
+      if (plan.resumeCount > 1) notes.push('这个对话里有 ' + plan.resumeCount + ' 件可以接着做的任务，我先接着做了最近的「' + norm((museList.find((t) => t.id === plan.resume[0]) || {}).title || '') + '」，不是这件的话告诉我。');
+    }
+    if (plan.amend && !ex.amend.some((a) => a.id === plan.amend.id)) ex.amend.push(plan.amend);   // 声明了改某件、没给说明：用户原话当「最新要求」
+  }
   const amended = [];
   for (const am of ex.amend) {
     try {
@@ -6090,16 +6118,34 @@ async function museDispatch(sess, body, rawText, allMessages, museList, model) {
   { // 承诺一致性：答应了却没真派出去，按原话补派；失败换实话
 const lu2=[...(Array.isArray(allMessages)?allMessages:[])].reverse().find((m)=>m&&m.role==='user');
 const userText2=String((lu2&&lu2.content)||'').replace(/^【情绪[:：][^】]*】\s*/,'').trim();
-if(!tasks.length&&!amended.length&&!ex.asking&&frontAgent.isCommitPromise(ex.text)&&userText2.length>=4&&userText2.length<=1500&&!/[?？]\s*$/.test(userText2)&&!frontAgent.isPureChatText(userText2)&&!frontAgent.isConfirmOnly(userText2)){
+if(!tasks.length&&!amended.length&&!ex.asking&&!ex.resume.length&&!ex.stop.length&&!ex.approve.length&&!ex.openSite&&frontAgent.isCommitPromise(ex.text)&&userText2.length>=4&&userText2.length<=1500&&!/[?？]\s*$/.test(userText2)&&!frontAgent.isPureChatText(userText2)&&!frontAgent.isConfirmOnly(userText2)){
 try{const _pa=frontAgent.resolvePageAction(userText2,(Array.isArray(allMessages)?allMessages:[]).slice(0,-1),currentSiteOf(sess.sub,(Array.isArray(allMessages)?allMessages:[]).slice(0,-1)));const id=await taskEngine.create(sub,{prompt:frontAgent.withContext(_pa&&!_pa.explicit?frontAgent.pageActionPrompt(userText2,_pa.site):userText2,allMessages),title:_pa&&!_pa.explicit?'在'+_pa.site.name+'执行指令':'',type:'normal',schedule:'',model,conv},session,host);tasks.push({id,title:norm(userText2)});console.warn('[muse] 承诺一致性补派：'+userText2.slice(0,60));}
 catch(e){if(e&&e.preflight)blocked.push(e.message);else notes.push('（这件事没能开始：'+(e.statusCode?e.message:'后台任务出错了，请稍后再说一次')+'）');console.warn('[muse] 承诺一致性补派失败：'+e.message);}}}
 if (ex.dropped) notes.push('（一次最多同时开 ' + frontAgent.MAX_SPAWN + ' 件，多出来的 ' + ex.dropped + ' 件你再说一声我接着开）');
   let handled = 0;
+  const VERB = { pause: '暂停', resume: '继续', approve: '批准' };
   for (const [act, ids] of [['pause', ex.stop], ['resume', ex.resume], ['approve', ex.approve]]) {
-    for (const id of ids) { try { await taskEngine.action(sub, id, act, session, host); handled++; } catch (e) { notes.push('（操作没成功：' + (e.statusCode ? e.message : '出错了') + '）'); } }
+    for (const id of ids) {
+      const label = '「' + norm((museList.find((t) => t.id === id) || {}).title || '') + '」';   // 标题打码后再进回复
+      try {
+        if (act === 'resume') {
+          const info = await taskEngine.resumeInfo(sub, id);   // 先看状态：只有没做成 / 已暂停 / 等待中的才能继续
+          if (!info.resumable) { notes.push(label + ({ queued: '已经在排队了', running: '正在做，不用再继续', confirm: '在等你确认，说「同意」就开始', done: '已经做完了' }[info.status] || '现在的状态没法继续') + '。'); continue; }
+          if (info.needsSecret) {   // 库里只有打码版：从最近的聊天里在内存里补回原文（不落库）；补不回来就让用户重给，绝不拿打码版假装原文去跑
+            const orig = frontAgent.recentSensitiveUserText(allMessages, redactText);
+            if (orig) await taskEngine.reprime(sub, id, orig);
+            else { notes.push(label + '里有银行卡等敏感信息，原文只在内存里保留、现在已经没有了。你在这里重新发一次需要用的信息，我再接着做。'); continue; }
+          }
+        }
+        const r = await taskEngine.action(sub, id, act, session, host);
+        if (r && r.changed === false) notes.push(label + '现在的状态没法' + VERB[act] + '，我没有动它。');
+        else handled++;
+      } catch (e) { notes.push('（操作没成功：' + (e.statusCode ? e.message : '出错了') + '）'); }
+    }
   }
   if (tasks.length) ex.text = frontAgent.sanitizeAck(ex.text, true);   // 已派活就不能再说「你同意的话我再去做 / 不删」
   let text = tasks.some((t) => t.existing) ? '这件事已经有一个任务在处理，我会接着当前任务完成，不会重复启动。' : (ex.text || (amended.length ? '好，我按你改的重新做，还是原来那个任务，不另开新的。' : frontAgent.fallbackSay(tasks.length, handled)));
+  if (!tasks.length && !amended.length && !handled && !ex.openSite && plan.promised) { text = ''; if (!blocked.length && !notes.length) notes.push(frontAgent.truthfulNote(plan)); console.warn('[muse] 答应了但这一轮什么都没执行，已把答应换成实话：' + plan.reason); }
   if (!tasks.length && !amended.length && !handled && (blocked.length || notes.length) && frontAgent.isCommitPromise(text)) text = '';
   if (blocked.length) text = (tasks.length || amended.length ? text + '\n\n' : '') + blocked.join('\n');   // 对话员已经嘴上答应了，但这件事做不到：那句「好我去做」换成真实原因
   if (notes.length) text = (text + '\n\n' + notes.join('\n')).trim();

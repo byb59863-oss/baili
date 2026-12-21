@@ -12,6 +12,12 @@ const MAX_SPAWN = 3;
 const { clipWs: clip } = require('../core/util');
 
 const STATUS_TEXT = { queued: '排队中', running: '执行中', waiting: '等待中', paused: '已暂停', confirm: '等用户确认', done: '已完成', failed: '没做成' };
+// 任务状态机：这三种状态可以被「继续」明确恢复（没做成 / 已暂停 / 等待中）；是否恢复由状态决定，不看用户说了什么词
+const RESUMABLE = ['failed', 'paused', 'waiting'];
+const isResumable = (t) => !!t && RESUMABLE.includes(t.status);
+// 结构化动作字段协议：前台模型每条回复最后一行写【动作：…】，代码只解析、校验、执行这个字段（短语正则降为兜底）
+const ACTION_TYPES = ['none', 'dispatch', 'continue', 'amend', 'stop', 'approve', 'open'];
+const ACTION_NOTE = '【动作字段】每条回复的最后一行都要写一个【动作：…】，只能是下面之一：none（只聊天，没动手）／dispatch（派新活，同时写【派活】）／continue:#编号（让清单里标了「可继续」的那件接着做）／amend:#编号（同时写【修改】）／stop:#编号／approve:#编号／open（同时写【打开】）。按用户的意思选，不看他用了什么词：只要意思是继续、重试、再来一次，就选 continue。你在话里答应了要做什么，动作就不能是 none。编号只用清单里有的。';
 
 const FRONT_NOTE = [
   '【分工】你是「对话员」：陪用户聊天、回答问题、听明白他要什么。凡是要动手做的事——做网页 / 游戏 / 3D 场景 / 小工具、查资料写报告、开浏览器操作、跑代码、生成图片或视频、处理文件、定时做某件事——你自己不做，交给后台的「执行员」。执行员有全套工具，会自己规划、分步骤做，服务器重启也会自动接着做。你不需要也不应该在对话里写代码、贴网页、列步骤。',
@@ -22,6 +28,7 @@ const FRONT_NOTE = [
   '【能直接答的不要派活】闲聊、解释概念、简单问答、给建议、改写润色这类只动脑不动手的事，自己直接答。用户的意思不清楚（不知道要什么内容）时才问一句；意思清楚的，直接派。',
   '【可以同时做几件】用户一次交代几件事，每件事单独一行【派活：标题｜说明】（一次最多 ' + MAX_SPAWN + ' 个）。用户边做边聊都行：他问进度，就按下面「后台任务」如实说，列表里没有的信息不要编；他问要多久，说没法给准话，给个量级（简单页面几分钟，复杂的 3D 场景更久）；他问你同时能做几件，说可以同时做好几件，多了会自动排队。',
   '【管理已有的活】用户要取消 / 暂停某件：【停止：#编号】；要重新开始失败 / 暂停的：【继续：#编号】；某件在「等用户确认」、用户明确说同意：【同意：#编号】。编号只能用下面清单里有的。',
+  ACTION_NOTE,
   '【中途纠正 = 改原任务，不要新开】用户刚派出的活还在做（清单里是「执行中 / 排队中 / 等待中」），他又说「我说错了」「不是……是……」「改成……」「换成……」「应该是……」这类纠正或补充：写一行【修改：#编号｜修正后的完整任务说明】，编号用清单里那件；说明要自包含，把原来的要求和他的纠正合在一起写成完整的一份（不要只写纠正那一句）；这时绝对不要再写【派活】。只有他明确要「另外再做一件」的才用【派活】。那件活已经做完 / 失败了，才当新活用【派活】。',
   '【系统直达、不用派活】发文件库里已有的文件 / APK、随机发一个文件、发订阅卡、下载链接指向的文件——这类确定性操作系统会在你回复前直接办好，你只需简短回应，绝不要写【派活】。只打开某个网站时写一行【打开：站点名｜https://官方网址】（网址由你按语义判断，如 openai/gpt→https://chatgpt.com/、推特→https://x.com/，系统校验后直接在浏览器打开），不要派活；打开后还要在站内做事的才写【派活】并在说明里带上该网址。只有带额外要求（先筛选 / 整理 / 改名 / 批量处理 / 去网上找新文件）才派活。',
   '【发文件 / 安装包】对话记录里你说过「发给你了」不代表他收到了。他再次要、说没收到、说「再发一次」：必须重新写【派活：…】，不要说「刚刚不是收到了嘛」；没有新派活就不要说已经发了。',
@@ -58,7 +65,8 @@ function statusBlock(list) {
     const prog = t.total ? '第 ' + Math.min((t.done || 0) + 1, t.total) + '/' + t.total + ' 步' : '';
     const dur = t.sec ? '已跑 ' + (t.sec < 60 ? t.sec + ' 秒' : Math.round(t.sec / 60) + ' 分钟') : '';
     const memo = t.memo ? '最新：' + clip(t.memo, 90) : '';
-    return '#' + (i + 1) + ' 「' + clip(t.title, 40) + '」 ' + (STATUS_TEXT[t.status] || t.status) + [prog, dur, memo].filter(Boolean).map((x) => ' · ' + x).join('');
+    const resumable = isResumable(t) ? '可继续' + (t.needsSecret ? '（含敏感信息，原文已不在内存，继续前要用户重新提供）' : '') : '';
+    return '#' + (i + 1) + ' 「' + clip(t.title, 40) + '」 ' + (STATUS_TEXT[t.status] || t.status) + [prog, dur, memo, resumable].filter(Boolean).map((x) => ' · ' + x).join('');
   });
   return '\n\n【后台任务（用户看不到这段；做完的结果系统会另外发给用户，不用你转述）】\n' + lines.join('\n');
 }
@@ -67,8 +75,9 @@ const SPAWN_RE = /【派活(?:[(（]([^)）]*)[)）])?[:：]\s*([\s\S]*?)】/g;
 const AMEND_RE = /【修改[:：]\s*#?(\d+)\s*[|｜]\s*([\s\S]*?)】/g;
 const SCHED_RE = /【定时[:：]\s*(每天|每周|每月)\s*[|｜]\s*([\s\S]*?)】/g;
 const REF_RES = { stop: /【停止[:：]\s*#?(\d+)\s*】/g, resume: /【继续[:：]\s*#?(\d+)\s*】/g, approve: /【同意[:：]\s*#?(\d+)\s*】/g };
-const UNCLOSED_RE = /【(?:派活|定时|修改|停止|继续|同意|打开)[^】]*$/;   // 回复被截断、标记没写完：整段拿掉，不露给用户
+const UNCLOSED_RE = /【(?:派活|定时|修改|停止|继续|同意|打开|动作)[^】]*$/;   // 回复被截断、标记没写完：整段拿掉，不露给用户
 const SCHEDULE = { 每天: 'daily', 每周: 'weekly', 每月: 'monthly' };
+const ACTION_RE = /【动作[:：]\s*([A-Za-z_]+)[:：\s]*#?\s*(\d+)?[^】]*】/g;   // 动作名 + 可选编号；写歪了（编号占位没填等）也整段吃掉，不露给用户
 const OPEN_RE = /【打开[:：]\s*([^|｜】]{1,40}?)(?:[|｜]\s*([^】]+?))?\s*】/g;
 /** 模型给的目标 URL 的代码校验：只认 http(s)、公网域名形态、无内嵌凭据、非本机/内网字面量。
  *  语义（openai 是哪个站）归模型，合理性与可达性归代码。校验不过返回 ''，走注册表/猜测/搜索兜底。 */
@@ -421,7 +430,12 @@ function extract(text, list) {
   let t = String(text == null ? '' : text);
   const spawn = [], refs = { stop: [], resume: [], approve: [] }, seen = new Set();
   const byNo = (n) => (Array.isArray(list) ? list[Number(n) - 1] : null);
-  const amend = []; let openSite = null;
+  const amend = []; let openSite = null, action = null;
+  t = t.replace(ACTION_RE, (_, name, n) => {   // 取最后一个（最后一行才是模型的最终决定）
+    const type = String(name || '').toLowerCase();
+    action = { type: ACTION_TYPES.includes(type) ? type : 'invalid', raw: String(name || ''), no: n ? Number(n) : 0, id: '', targetOk: false, status: '' };
+    return '';
+  });
   t = t.replace(OPEN_RE, (_, name, url) => { if (!openSite) openSite = { name: String(name || '').trim(), target_url: sanitizeTargetUrl(url) }; return ''; });
   t = t.replace(AMEND_RE, (_, n, body) => {   // 【修改：#编号｜[短标题｜]修正后的完整说明】：改清单里那件任务，不新开
     const x = byNo(n), sp = splitTitle(body);
@@ -441,10 +455,96 @@ function extract(text, list) {
   for (const k of Object.keys(REF_RES)) {
     t = t.replace(REF_RES[k], (_, n) => { const x = byNo(n); if (x && !refs[k].includes(x.id)) refs[k].push(x.id); return ''; });
   }
+  if (action && action.type !== 'invalid') {   // 动作字段 → 校验编号（必须是清单里有的）→ 直接落成要执行的指令
+    const x = action.no ? byNo(action.no) : null;
+    if (x) { action.id = x.id; action.targetOk = true; action.status = x.status; }
+    const key = { continue: 'resume', stop: 'stop', approve: 'approve' }[action.type];
+    if (key && x && !refs[key].includes(x.id)) refs[key].push(x.id);
+  }
   t = t.replace(UNCLOSED_RE, '');
   t = stripMidEmotion(t);
   t = t.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
-  return { text: t, asking: isAskingBack(t), confirming: isConfirming(t), openSite, spawn: spawn.slice(0, MAX_SPAWN), amend, dropped: Math.max(0, spawn.length - MAX_SPAWN), stop: refs.stop, resume: refs.resume, approve: refs.approve };
+  return { text: t, action, asking: isAskingBack(t), confirming: isConfirming(t), openSite, spawn: spawn.slice(0, MAX_SPAWN), amend, dropped: Math.max(0, spawn.length - MAX_SPAWN), stop: refs.stop, resume: refs.resume, approve: refs.approve };
+}
+
+/* ===== 动作字段对账（主路径之后的安全网）=====
+ * 模型声明的动作 ≠ 实际会执行的东西时（答应了却 none、dispatch 没派活标记、continue 没有有效编号……），
+ * 代码不许静默什么都不做：先（可选）让模型补一次字段；补不了就按「状态」兜底——同一对话里有可继续的任务就恢复它；
+ * 都没有，就把「答应」换成实话。以上都不看用户措辞，只看动作字段 + 任务状态。 */
+/** 同一对话里「可继续」的任务。没有对话编号就不猜（绝不拿别的对话的任务）；多件时没做成 / 暂停优先于等待中，再取最近动过的。 */
+function pickResumeTarget(list, conv) {
+  const key = String(conv || '').slice(0, 64);
+  if (!key) return { task: null, count: 0 };
+  const c = (Array.isArray(list) ? list : []).filter((t) => isResumable(t) && String(t.conv || '') === key);
+  const rank = (t) => (t.status === 'waiting' ? 1 : 0), at = (t) => Number(t.updatedAt) || Number(t.createdAt) || 0;
+  c.sort((a, b) => rank(a) - rank(b) || at(b) - at(a));
+  return { task: c[0] || null, count: c.length };
+}
+/** ctx = { list, conv, userText, executed?, dropped?, repaired?, now? }；返回计划，由调用方执行：
+ *  { resume:[id], amend:{id,note}|null, repair:'原因'|'', promised:bool, reason, resumeCount } */
+function reconcileAction(ex, ctx) {
+  const o = ctx || {}, list = Array.isArray(o.list) ? o.list : [];
+  const plan = { resume: [], amend: null, repair: '', promised: false, reason: '', resumeCount: 0 };
+  if (!ex) return plan;
+  const act = ex.action && ex.action.type !== 'invalid' ? ex.action : null, type = act ? act.type : '';
+  const executed = o.executed != null ? o.executed : ex.spawn.length + (ex.amend || []).length + ex.stop.length + ex.resume.length + ex.approve.length + (ex.openSite ? 1 : 0);
+  const rs = pickResumeTarget(list, o.conv), say = String(ex.text || '').trim();
+  const legacyPromise = !ex.asking && isCommitPromise(say);   // 旧短语正则：只当「模型没按协议写字段」时的兜底信号
+  const useResume = (why) => { plan.reason = why; if (rs.task && !ex.resume.length) { plan.resume.push(rs.task.id); plan.resumeCount = rs.count; } };
+  const wantRepair = (why) => { plan.reason = why; if (!o.repaired) plan.repair = why; };
+  plan.promised = (!!type && type !== 'none') || legacyPromise;
+  if (act && ['continue', 'amend', 'stop', 'approve'].includes(type) && !act.targetOk) {   // 动作要指向某件任务，编号没写 / 不在清单里
+    wantRepair('invalid-target:' + type);
+    if (type === 'continue') useResume(plan.reason);
+    else if (type === 'amend') { const tg = pickConversationTarget(list, o.conv, o.now); if (tg && o.userText) plan.amend = { id: tg.id, note: String(o.userText).slice(0, 1500) }; }
+    return plan;
+  }
+  if (type === 'amend' && !(ex.amend || []).length) {   // 声明了改某件、没给改后的说明：用户原话当「最新要求」补进原任务
+    plan.reason = 'amend-without-body';
+    if (o.userText) plan.amend = { id: act.id, note: String(o.userText).slice(0, 1500) };
+    return plan;
+  }
+  if (type === 'open' && !ex.openSite) { wantRepair('open-without-target'); return plan; }
+  if (type === 'dispatch' && !ex.spawn.length && executed === 0) {
+    if ((o.dropped || []).some((d) => /^(similar|refers|vague|pure-chat)/.test(d))) { plan.reason = 'dispatch-dropped-by-gate'; plan.promised = false; return plan; }   // 关口有意丢弃 / 并入（已有同一件在做、纯聊天、需求待补充）：不算落空，更不能拿别的任务顶替
+    wantRepair('dispatch-without-spawn'); useResume(plan.reason);
+    return plan;
+  }
+  if ((!act || type === 'none') && executed === 0 && !ex.asking && say && (legacyPromise || rs.task)) {   // 字段缺失 / 写 none，但什么都没执行：有答应的迹象或有可继续的任务才值得核对
+    wantRepair(act ? 'none-with-pending' : (ex.action ? 'invalid-action' : 'missing-action'));
+    if (legacyPromise) useResume(plan.reason);
+  }
+  return plan;
+}
+/** 让模型补一次动作字段的请求（只用于 reconcileAction 给出 repair 时）。由调用方用同一个前台模型发出，返回的文字再交给 extract() + mergeRepair()。 */
+function buildRepairRequest(ex, ctx) {
+  const o = ctx || {};
+  const hist = (Array.isArray(o.messages) ? o.messages : []).slice(-6).map((m) => (m.role === 'assistant' ? '助手：' : '用户：') + clip(stripEmo(m.content), 200)).join('\n');
+  const system = '你是对话员的动作校对器：只输出指令标记，不要任何别的字。\n' + ACTION_NOTE + '\n需要新派活就同时写【派活：短标题｜自包含的任务说明】；需要修改就写【修改：#编号｜完整说明】。';
+  const user = hist + '\n\n【你刚才回复用户的话】' + clip(ex.text, 300) + '\n【你当时写的动作】' + (ex.action ? ex.action.raw + (ex.action.no ? ':#' + ex.action.no : '') : '没写') + '\n【问题】' + (o.reason || '动作和说的话对不上') + statusBlock(o.list) + '\n\n按你刚才那句话的真实意思重新给出动作：你其实答应了要做 / 重试 / 继续什么就写对应动作，没有答应做任何事就写【动作：none】。';
+  return { system, user };
+}
+/** 把补正回复（已 extract）并进原来的 ex。返回有没有改到东西。 */
+function mergeRepair(ex, rx) {
+  if (!ex || !rx) return false;
+  let changed = false;
+  if (rx.action && rx.action.type !== 'invalid') { ex.action = rx.action; changed = true; }
+  for (const k of ['stop', 'resume', 'approve']) for (const id of rx[k]) if (!ex[k].includes(id)) { ex[k].push(id); changed = true; }
+  for (const a of rx.amend || []) if (!ex.amend.some((x) => x.id === a.id)) { ex.amend.push(a); changed = true; }
+  for (const sp of rx.spawn || []) if (ex.spawn.length < MAX_SPAWN && !ex.spawn.some((x) => x.prompt === sp.prompt)) { ex.spawn.push(sp); changed = true; }
+  if (!ex.openSite && rx.openSite) { ex.openSite = rx.openSite; changed = true; }
+  return changed;
+}
+/** 什么都没发生、却答应了：换成实话 */
+function truthfulNote(plan) {
+  if (plan && /continue/.test(String(plan.reason || ''))) return '（这个对话里没有能接着做的任务——没做成 / 已暂停的都没有，所以没法继续。你告诉我要做什么，我重新派。）';
+  return '（我刚才说要去做，但这一轮其实没有任何任务被派出或恢复。你再说一次想让我做什么，我直接去办。）';
+}
+/** 最近的用户消息里含敏感信息的原文（redactFn 会改动它的那几条）：只用来在内存里给被打码的任务补原文，不落库、不打印。 */
+function recentSensitiveUserText(messages, redactFn, max) {
+  if (typeof redactFn !== 'function') return '';
+  const hits = (Array.isArray(messages) ? messages : []).filter((m) => m && m.role === 'user').slice(-12).map((m) => stripEmo(m.content)).filter((x) => x && redactFn(x) !== x);
+  return hits.slice(-(max || 3)).join('\n').slice(0, 3000);
 }
 
 /** 派给执行员的任务说明 = 对话员写的说明 + 对话原文（最近几句，含用户刚说的这一句）。
@@ -624,3 +724,4 @@ function siteUrlOf(text) {
   return '';
 }
 module.exports = { sanitizeTargetUrl, isCommitPromise, siteUrlOf, explicitSiteIn, currentSiteFromHistory, resolvePageAction, pageActionPrompt, currentSiteBlock, fixSpawnContext, siteNameOfUrl, directIntent, resolveSiteName, isPureChatText, anchorSpawns, sanitizeAck, gateSpawns, similarity, isConfirmOnly, userAsksToConfirmFirst, confirmedPrompt, stripMidEmotion, isAskingBack, isConfirming, missedSpawn, inferActionPrompt, findActiveDuplicate, looksLikeCorrection, pickAmendTarget, isClarificationQuestion, clarificationReply, pickConversationTarget, splitTitle, FRONT_NOTE, MAX_SPAWN, statusBlock, extract, withContext, fallbackSay, plainNotice, STATUS_TEXT };
+Object.assign(module.exports, { reconcileAction, pickResumeTarget, buildRepairRequest, mergeRepair, truthfulNote, recentSensitiveUserText, isResumable, RESUMABLE, ACTION_TYPES, ACTION_NOTE });

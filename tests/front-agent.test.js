@@ -362,3 +362,143 @@ test('点名站点识别：ASCII 站名按词边界，gpt 不误伤 chatgpt、po
   assert.equal(fa.explicitSiteIn('在openai里发').name, 'ChatGPT');
   assert.equal(fa.explicitSiteIn('发一首poem给我'), null);
 });
+
+// ================= 结构化动作字段（主路径）+ 对账兜底 =================
+const FAILED = [{ id: 'T1', conv: 'c1', title: '结账：填卡下单', status: 'failed', memo: '卡号没填进去', createdAt: 1000, updatedAt: 3000 }];
+
+test('动作字段解析：continue:#n 落成 resume 指令，字段本身不露给用户', () => {
+  const ex = fa.extract('行，我再试一遍。\n【动作：continue:#1】', FAILED);
+  assert.equal(ex.text, '行，我再试一遍。');
+  assert.deepEqual(ex.resume, ['T1']);
+  assert.equal(ex.action.type, 'continue'); assert.equal(ex.action.id, 'T1'); assert.equal(ex.action.targetOk, true);
+});
+test('动作字段解析：dispatch / none / stop / approve / open，全角冒号、没有 # 也认', () => {
+  assert.equal(fa.extract('好【派活：做网页】\n【动作：dispatch】', []).action.type, 'dispatch');
+  const none = fa.extract('哈哈\n【动作：none】', []);
+  assert.equal(none.action.type, 'none'); assert.equal(none.text, '哈哈');
+  const L = [{ id: 'A', status: 'running' }, { id: 'B', status: 'confirm' }];
+  assert.deepEqual(fa.extract('停\n【动作：stop：#1】', L).stop, ['A']);
+  assert.deepEqual(fa.extract('批\n【动作：approve #2】', L).approve, ['B']);
+  assert.equal(fa.extract('开\n【动作：open】', []).action.type, 'open');
+});
+test('动作字段解析：编号不在清单里 / 没写 / 占位没填 → targetOk=false，不产生任何指令；未知动作名 = invalid', () => {
+  for (const raw of ['【动作：continue:#9】', '【动作：continue】', '【动作：continue:#编号】']) {
+    const ex = fa.extract('行\n' + raw, FAILED);
+    assert.equal(ex.action.type, 'continue'); assert.equal(ex.action.targetOk, false, raw);
+    assert.deepEqual(ex.resume, [], raw); assert.equal(ex.text, '行', '写歪的字段也不露给用户：' + raw);
+  }
+  assert.equal(fa.extract('x\n【动作：retry:#1】', FAILED).action.type, 'invalid');
+  assert.equal(fa.extract('没写字段', FAILED).action, null);
+});
+test('动作字段解析：取最后一个；没写完被截断的字段整段拿掉；旧的【继续】标记照样认且不重复', () => {
+  assert.equal(fa.extract('a【动作：none】b【动作：continue:#1】', FAILED).action.type, 'continue');
+  assert.equal(fa.extract('在做了\n【动作：dispat', []).text, '在做了');
+  const ex = fa.extract('好【继续：#1】\n【动作：continue:#1】', FAILED);
+  assert.deepEqual(ex.resume, ['T1']);
+});
+test('后台任务清单：没做成 / 已暂停 / 等待中标「可继续」，其它状态不标；含敏感信息的提示补原文', () => {
+  const s = fa.statusBlock([
+    { id: 'a', title: '结账', status: 'failed', memo: '卡没填进去', needsSecret: true },
+    { id: 'b', title: '写周报', status: 'paused' }, { id: 'c', title: '定时查天气', status: 'waiting' },
+    { id: 'd', title: '做网页', status: 'running' }, { id: 'e', title: '画图', status: 'done' }, { id: 'f', title: '改名', status: 'confirm' },
+  ]);
+  const line = (n) => s.split('\n').find((l) => l.startsWith('#' + n + ' '));
+  assert.match(line(1), /没做成.*可继续.*重新提供/); assert.match(line(2), /已暂停 · 可继续/); assert.match(line(3), /等待中 · 可继续/);
+  for (const n of [4, 5, 6]) assert.doesNotMatch(line(n), /可继续/);
+  assert.match(fa.FRONT_NOTE, /【动作：/); assert.match(fa.FRONT_NOTE, /continue:#编号/);
+});
+test('序列：任务失败 → 用户说「试啊」→ 模型写 continue → 真的恢复（用户措辞代码一概不看）', () => {
+  const ex = fa.extract('行，我再试一遍那张卡，重新填进去\n【动作：continue:#1】', FAILED);
+  fa.gateSpawns(ex, { list: FAILED, conv: 'c1', userText: '试啊' });
+  const plan = fa.reconcileAction(ex, { list: FAILED, conv: 'c1', userText: '试啊' });
+  assert.deepEqual(ex.resume, ['T1']);
+  assert.equal(plan.repair, ''); assert.deepEqual(plan.resume, [], '字段本身已经是可执行的，对账不再插手');
+  assert.equal(plan.promised, true);
+});
+test('对账：continue 编号无效 → 按状态恢复同一对话里可继续的那件；别的对话的任务绝不碰；没有对话编号不猜', () => {
+  const list = FAILED.concat([{ id: 'X9', conv: 'other', title: '别的对话', status: 'failed', updatedAt: 9000 }]);
+  const ex = fa.extract('行\n【动作：continue:#9】', list);
+  const plan = fa.reconcileAction(ex, { list, conv: 'c1', userText: '试啊' });
+  assert.deepEqual(plan.resume, ['T1']); assert.match(plan.repair, /invalid-target:continue/);
+  assert.deepEqual(fa.reconcileAction(fa.extract('行\n【动作：continue】', list), { list, conv: '', userText: '试啊' }).resume, []);
+  assert.deepEqual(fa.reconcileAction(fa.extract('行\n【动作：continue】', FAILED.slice(0, 0)), { list: [], conv: 'c1' }).resume, []);
+});
+test('对账：嘴上答应了 + 动作 none / 缺失 + 有可继续的任务 → 状态兜底恢复；并请求模型补正', () => {
+  for (const raw of ['好，我去重新填卡号再下一次单。\n【动作：none】', '好，我去重新填卡号再下一次单。']) {
+    const ex = fa.extract(raw, FAILED);
+    const plan = fa.reconcileAction(ex, { list: FAILED, conv: 'c1', userText: '试啊' });
+    assert.deepEqual(plan.resume, ['T1'], raw); assert.ok(plan.repair, raw); assert.equal(plan.promised, true);
+  }
+});
+test('对账：答应了 + none + 没有可继续的任务 → 不乱恢复别的，标记 promised（调用方换成实话）', () => {
+  const ex = fa.extract('好，我去弄，好了发你。\n【动作：none】', [{ id: 'D', conv: 'c1', title: '旧的', status: 'done' }, { id: 'R', conv: 'c1', title: '在跑', status: 'running' }]);
+  const plan = fa.reconcileAction(ex, { list: [{ id: 'D', conv: 'c1', status: 'done' }, { id: 'R', conv: 'c1', status: 'running' }], conv: 'c1', userText: '好' });
+  assert.deepEqual(plan.resume, []); assert.equal(plan.promised, true);
+  assert.match(fa.truthfulNote(plan), /没有任何任务被派出或恢复/);
+  assert.match(fa.truthfulNote({ reason: 'invalid-target:continue' }), /没有能接着做的任务/);
+});
+test('对账：没答应什么的 none（闲聊）绝不动可继续的任务；只在有可继续任务时请模型核对', () => {
+  const ex = fa.extract('哈哈是的。\n【动作：none】', FAILED);
+  const plan = fa.reconcileAction(ex, { list: FAILED, conv: 'c1', userText: '你好呀' });
+  assert.deepEqual(plan.resume, []); assert.equal(plan.promised, false);
+  assert.equal(fa.reconcileAction(ex, { list: [], conv: 'c1', userText: '你好呀' }).repair, '', '没有可继续的任务就没什么好核对');
+  assert.equal(fa.reconcileAction(fa.extract('要我再试一遍吗？\n【动作：none】', FAILED), { list: FAILED, conv: 'c1' }).repair, '', '在反问用户，不核对');
+  assert.equal(fa.reconcileAction(ex, { list: FAILED, conv: 'c1', repaired: true }).repair, '', '补正过一次就不再补');
+});
+test('对账：dispatch 却没有派活标记 → 请模型补；有可继续的任务就按状态恢复；关口有意丢弃的不算落空', () => {
+  const ex = fa.extract('好，我去试。\n【动作：dispatch】', FAILED);
+  const plan = fa.reconcileAction(ex, { list: FAILED, conv: 'c1', userText: '试啊' });
+  assert.equal(plan.reason, 'dispatch-without-spawn'); assert.ok(plan.repair); assert.deepEqual(plan.resume, ['T1']);
+  const none = fa.reconcileAction(ex, { list: [], conv: 'c1', userText: '试啊' });
+  assert.ok(none.repair); assert.deepEqual(none.resume, []); assert.equal(none.promised, true);
+  const merged = fa.reconcileAction(ex, { list: FAILED, conv: 'c1', dropped: ['similar:结账'] });
+  assert.deepEqual(merged.resume, []); assert.equal(merged.promised, false); assert.equal(merged.repair, '');
+  assert.equal(fa.reconcileAction(ex, { list: FAILED, conv: 'c1', dropped: ['pure-chat×1'] }).promised, false);
+  assert.equal(fa.reconcileAction(fa.extract('好【派活：做网页】\n【动作：dispatch】', []), { list: [], conv: 'c1' }).repair, '', 'dispatch + 派活标记 = 一致');
+});
+test('序列：用户只说「继续」、模型把它写成 dispatch → 关口丢掉当新任务 → 对账改为恢复失败的那件', () => {
+  const ex = fa.extract('好，接着做。\n【派活：继续结账】\n【动作：dispatch】', FAILED);
+  const g = fa.gateSpawns(ex, { list: FAILED, conv: 'c1', userText: '继续' });
+  assert.equal(ex.spawn.length, 0); assert.ok(g.dropped.some((d) => /^confirm-only/.test(d)));
+  const plan = fa.reconcileAction(ex, { list: FAILED, conv: 'c1', userText: '继续', dropped: g.dropped });
+  assert.deepEqual(plan.resume, ['T1']);
+});
+test('补正：模型按语义补出 continue（句子里没有任何固定话术也行）→ 并进指令；buildRepairRequest 带清单', () => {
+  const ex = fa.extract('行，我再试一遍那张卡，重新填进去\n【动作：none】', FAILED);
+  assert.deepEqual(fa.isCommitPromise(ex.text), false, '旧短语正则认不出这句，所以必须靠语义补正');
+  const plan = fa.reconcileAction(ex, { list: FAILED, conv: 'c1', userText: '试啊' });
+  assert.ok(plan.repair); assert.deepEqual(plan.resume, [], '没有答应迹象时代码不替模型猜');
+  const req = fa.buildRepairRequest(ex, { list: FAILED, reason: plan.repair, messages: [{ role: 'user', content: '试啊' }] });
+  assert.match(req.system, /【动作：/); assert.match(req.user, /可继续/); assert.match(req.user, /试啊/);
+  assert.equal(fa.mergeRepair(ex, fa.extract('【动作：continue:#1】', FAILED)), true);
+  assert.deepEqual(ex.resume, ['T1']); assert.equal(ex.action.type, 'continue');
+  assert.equal(fa.mergeRepair(ex, fa.extract('没有字段', FAILED)), false);
+  const sp = fa.extract('x', []); assert.equal(fa.mergeRepair(sp, fa.extract('【派活：做网页｜做一个网页】\n【动作：dispatch】', [])), true); assert.equal(sp.spawn.length, 1);
+});
+test('对账：amend 只有动作没有【修改】→ 用户原话当最新要求补进原任务；stop / approve 编号无效 → 不执行、标记 promised', () => {
+  const L = [{ id: 'A', conv: 'c1', title: '找人聊天', status: 'running', createdAt: Date.now() }];
+  const plan = fa.reconcileAction(fa.extract('改了\n【动作：amend:#1】', L), { list: L, conv: 'c1', userText: '是学生党处对象群里' });
+  assert.deepEqual(plan.amend, { id: 'A', note: '是学生党处对象群里' });
+  for (const t of ['stop', 'approve']) {
+    const ex = fa.extract('好\n【动作：' + t + ':#7】', L), p = fa.reconcileAction(ex, { list: L, conv: 'c1' });
+    assert.deepEqual(ex[t], []); assert.equal(p.promised, true); assert.deepEqual(p.resume, []);
+  }
+});
+test('状态选目标：没做成 / 暂停优先于等待中，再取最近动过的；只看同一对话', () => {
+  const list = [
+    { id: 'w', conv: 'c', status: 'waiting', updatedAt: 9 }, { id: 'f1', conv: 'c', status: 'failed', updatedAt: 3 },
+    { id: 'f2', conv: 'c', status: 'paused', updatedAt: 5 }, { id: 'o', conv: 'zz', status: 'failed', updatedAt: 99 }, { id: 'r', conv: 'c', status: 'running', updatedAt: 100 },
+  ];
+  const r = fa.pickResumeTarget(list, 'c');
+  assert.equal(r.task.id, 'f2'); assert.equal(r.count, 3);
+  assert.equal(fa.pickResumeTarget(list, '').task, null);
+  assert.ok(fa.isResumable({ status: 'failed' }) && !fa.isResumable({ status: 'done' }) && !fa.isResumable({ status: 'confirm' }));
+});
+test('敏感信息：只取最近用户消息里「会被打码」的原文，给内存补原文用；没有就空串（让用户重给）', () => {
+  const redact = (x) => String(x).replace(/\d{13,19}/g, '[卡号]');
+  const msgs = [{ role: 'user', content: '卡号 4111111111111111 有效期 12/30' }, { role: 'assistant', content: '收到' }, { role: 'user', content: '继续' }, { role: 'user', content: '试啊' }];
+  assert.match(fa.recentSensitiveUserText(msgs, redact), /4111111111111111/);
+  assert.doesNotMatch(fa.recentSensitiveUserText(msgs, redact), /试啊|继续/);
+  assert.equal(fa.recentSensitiveUserText([{ role: 'user', content: '试啊' }], redact), '');
+  assert.equal(fa.recentSensitiveUserText(msgs, null), '');
+});

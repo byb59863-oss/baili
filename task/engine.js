@@ -56,6 +56,24 @@ function shortTitle(prompt) {
   const first = t.split(/[。；;！!？?\n]/)[0].trim() || t;
   return (first.length > 16 ? first.slice(0, 16) + '…' : first) || '任务';
 }
+// 状态机：这三种状态可以由「继续」明确恢复
+const RESUMABLE = ['failed', 'paused', 'waiting'];
+// 落库的 prompt 是打码版。不硬编码占位长什么样：运行时拿样例过一遍 core/redact，取出被换进去的片段，再看 prompt 里有没有。
+let redactMarkers = null;
+function redactionMarkers() {
+  if (redactMarkers) return redactMarkers;
+  const set = new Set();
+  for (const p of ['卡号 4111 1111 1111 1111', '4111111111111111', 'CVV 123', '安全码 123', '有效期 12/30', 'expiry 12/30', 'cvv: 123']) {
+    let out = ''; try { out = CORE_REDACT.redact(p); } catch (_) { continue; }
+    if (out === p) continue;
+    let a = 0; while (a < p.length && a < out.length && p[a] === out[a]) a++;
+    let b = 0; while (b < p.length - a && b < out.length - a && p[p.length - 1 - b] === out[out.length - 1 - b]) b++;
+    const mark = out.slice(a, out.length - b).trim();
+    if (mark.length >= 3) set.add(mark);
+  }
+  return (redactMarkers = [...set]);
+}
+const looksRedacted = (text) => { const t = String(text || ''); return redactionMarkers().some((m) => t.includes(m)); };
 const isExternal = (title, flag) => !CHECK_RE.test(String(title)) && (flag === true || EXTERNAL_RE.test(String(title)));
 const MAX_ATTEMPTS = 3, MAX_ERRORS = 3; // 单步无进展重试与异常熔断保留；不限制任务总步骤 / 目标核验轮数
 // 服务商限流（超算 SCNet 的 Request Rate Reaches Maximum Limit / 429 等）：是对方的速率闸门，不是这个任务做错了——不计入失败次数，
@@ -419,6 +437,7 @@ function createEngine({ store, runModel, now = Date.now, maxRunning = 3, perUser
   const runners = new Map();   // taskId -> { stop, abortController, sub, promise, inCall, beatAt, handoff }
   const volatilePrompts = new Map();   // taskId -> 原始 prompt（仅内存，含用户给的卡号等）：落库的是打码版，执行用内存原版；重启后只剩打码版，需用户重给
   const withVolatile = (t) => (t && volatilePrompts.has(t.id) ? Object.assign({}, t, { prompt: volatilePrompts.get(t.id) }) : t);
+  const secretMissing = (t) => !!t && !volatilePrompts.has(t.id) && looksRedacted(t.prompt);   // 库里只有打码版、内存原版没了（重启过 / 丢了）：不能拿打码版假装原文去跑
   const lives = new Map();     // taskId -> 这个任务的浏览器窗口 { sid, slot, w, h, mode }（只在内存里：重启后窗口本来就没了）
   const preserveLiveOnStop = new Set(); // 用户中途补充要求时保留同一浏览器会话，避免关窗后又从登录页重来
   let timer = null, ticking = false, closing = false, recovered = false;
@@ -975,7 +994,7 @@ function createEngine({ store, runModel, now = Date.now, maxRunning = 3, perUser
     async chatBrief(sub) {
       const rows = await store.chatRecent(sub, now() - 30 * 60000), byTask = new Map();
       for (const x of await store.stepSummary(rows.map((t) => t.id))) { if (!byTask.has(x.task_id)) byTask.set(x.task_id, []); byTask.get(x.task_id).push(x); }
-      return rows.map((t) => { const v = view(t, byTask.get(t.id) || [], extra(t)); return { id: v.id, conv: v.conv, title: v.title, status: v.status, memo: v.memo, done: v.done, total: v.total, sec: v.sec, createdAt: v.createdAt }; });
+      return rows.map((t) => { const v = view(t, byTask.get(t.id) || [], extra(t)); return { id: v.id, conv: v.conv, title: v.title, status: v.status, memo: v.memo, done: v.done, total: v.total, sec: v.sec, createdAt: v.createdAt, updatedAt: v.updatedAt, resumable: RESUMABLE.includes(t.status), needsSecret: RESUMABLE.includes(t.status) && secretMissing(t) }; });
     },
     async markNotified(sub, ids) { const mine = []; for (const id of ids.slice(0, 20)) { const t = await store.get(String(id)); if (t && t.user_sub === sub) mine.push(t.id); } await store.markNotified(sub, mine); return mine; },
     /** 任务页每 1~2 秒来取一次：只有用量，数据来自刚落库的值 + 还没落库的那几秒 */
@@ -983,15 +1002,17 @@ function createEngine({ store, runModel, now = Date.now, maxRunning = 3, perUser
     async file(sub, id, name) { const t = await owned(sub, id); const f = await store.file(t.id, String(name)); if (!f) throw fail(404, '文件不存在'); return f; },
     async action(sub, id, action, session, host) {
       const t = await owned(sub, id);
+      let changed = false;   // 真的改到了状态才算数：以前状态不对时静默什么都没做，调用方还当成功
       if (session) await store.setSession(sub, session, host, t.id);
-      if (action === 'delete') await removeTask(t.id);
+      if (action === 'delete') { await removeTask(t.id); changed = true; }
       else if (action === 'pause') {
-        if (await store.update(t.id, { status: 'paused' }, ['queued', 'running', 'waiting', 'confirm'])) { stopRunner(t.id); await store.log(t.id, '你暂停了任务'); }
+        if (await store.update(t.id, { status: 'paused' }, ['queued', 'running', 'waiting', 'confirm'])) { stopRunner(t.id); await store.log(t.id, '你暂停了任务'); changed = true; }
       } else if (action === 'resume') {
         const steps = await store.steps(t.id), cur = steps.find((s) => s.status !== 'done');
-        if (await store.update(t.id, { status: 'queued', errors: 0, quick_resumes: 0, rounds: 0, prog_tok: (Number(t.tin) || 0) + (Number(t.tout) || 0), memo: '排队中，从断点继续' }, ['paused', 'failed', 'waiting'])) {   // 你亲手点继续 = 重新给它一段无进展额度
+        if (await store.update(t.id, { status: 'queued', errors: 0, quick_resumes: 0, rounds: 0, prog_tok: (Number(t.tin) || 0) + (Number(t.tout) || 0), memo: '排队中，从断点继续' }, RESUMABLE)) {   // 你亲手点继续 = 重新给它一段无进展额度
           if (cur) await store.updateStep(t.id, cur.idx, { status: 'todo', attempts: 0, approved: 0 });
           await store.log(t.id, '从断点继续');
+          changed = true;
         }
       } else if (action === 'approve') {
         const cur = (await store.steps(t.id)).find((s) => s.status !== 'done');
@@ -1001,15 +1022,32 @@ function createEngine({ store, runModel, now = Date.now, maxRunning = 3, perUser
           await store.updateStep(t.id, cur.idx, { approved: 1, attempts: 0 });
           await store.update(t.id, { status: 'queued', phase: '', memo: '已同意，排队执行' }, ['confirm']);
           await store.log(t.id, '你同意执行第 ' + (cur.idx + 1) + ' 步');
+          changed = true;
         }
       } else if (action === 'again') {
         if (['done', 'failed'].includes(t.status)) {
           await store.clearSteps(t.id);
           await store.update(t.id, { status: 'queued', rounds: 0, errors: 0, prog_tok: (Number(t.tin) || 0) + (Number(t.tout) || 0), memo: '重新执行' });
           await store.log(t.id, '重新执行');
+          changed = true;
         }
       } else throw fail(400, '不支持的操作');
       kick();
+      return { changed, status: t.status };
+    },
+    /** 对话里「继续」之前先问状态：现在能不能继续、原文还在不在。needsSecret = 库里是打码版而内存原文没了，不能直接跑。 */
+    async resumeInfo(sub, id) {
+      const t = await owned(sub, id);
+      return { id: t.id, status: t.status, resumable: RESUMABLE.includes(t.status), needsSecret: secretMissing(t) };
+    },
+    /** 从对话里重新取得的原文（用户之前在聊天里给过的卡号等）：只放内存，不落库、日志里也不写内容。接在打码版说明后面，执行员以这段为准。 */
+    async reprime(sub, id, original) {
+      const t = await owned(sub, id), text = String(original || '').trim();
+      if (!text) throw fail(400, '没有可用的原文');
+      const MARK = '\n\n【用户在对话里重新给出的原文（只在内存里；和上面被打码的部分冲突时以这里为准）】\n';
+      volatilePrompts.set(t.id, String(t.prompt || '').split(MARK)[0] + MARK + text.slice(0, 3000));
+      await store.log(t.id, '已从对话里重新取得被打码的原文（只在内存，不落库）');
+      return t.id;
     },
     /** 用户中途纠正正在做的任务（「我说错了，是……」）：改这个任务，不另开新任务。
      *  input.prompt = 修正后的完整任务说明（对话员写的，直接替换）；input.note = 只有用户的原话时，接在原说明后面当「最新要求」；input.title 可选。
@@ -1135,4 +1173,4 @@ function createRoute({ engine, getSession, readBody, sessionJson, report }) {
   };
 }
 
-module.exports = { createEngine, createRoute, nextRun, shortTitle, parseMarker, parsePlan, shapePlan, EXTERNAL_RE, deliveryStatus, taskFileAtts, stepPrompt, shouldInlineTaskFiles, stepHasProgress, maxAttemptsForStep, serverCleanupEvidence, completionEvidence };
+module.exports = { RESUMABLE, looksRedacted, createEngine, createRoute, nextRun, shortTitle, parseMarker, parsePlan, shapePlan, EXTERNAL_RE, deliveryStatus, taskFileAtts, stepPrompt, shouldInlineTaskFiles, stepHasProgress, maxAttemptsForStep, serverCleanupEvidence, completionEvidence };
