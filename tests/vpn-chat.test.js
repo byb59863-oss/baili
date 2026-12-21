@@ -101,7 +101,7 @@ test('聊天卡片：模型调 chat_card 做小火箭导入卡片，卡片随回
   script.push({ role: 'assistant', content: '点上面的按钮就行。' });
   const r = await run2('m1', 'sys', [{ role: 'user', content: '我要小火箭的一键导入' }], { deep: false }, ctxOf(true));
   assert.ok(toolNames(sent[0]).includes('chat_card'), '模型能看到 chat_card');
-  assert.match(sent[0].messages[0].content, /聊天卡片/);
+  assert.match(sent[0].messages[0].content, /打开 App 的卡片/);
   const card = r.atts.find((a) => a.kind === 'card');
   assert.ok(card, '回复带出卡片'); assert.equal(card.buttons.length, 2);
   assert.match(card.buttons[0].value, /\{\{sub_b64\}\}/);

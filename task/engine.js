@@ -11,6 +11,7 @@ const AGENT_EVENT_LOG = require('../aegnt/agent-event-log');
 const CORE_REDACT = require('../core/redact');
 const { humanToolText } = require('../core/tool-progress');
 const { verifyResultClaim } = require('./result-evidence');
+const CREATIVE_FLOW = require('./creative-flow');
 function redactAuditText(value) {
   let text = CORE_REDACT.redact(AGENT_EVENT_LOG.redactText(String(value == null ? '' : value)));   // 含卡号/安全码/有效期邻近脱敏
   for (const [key, secret] of Object.entries(process.env)) {
@@ -359,12 +360,14 @@ function stepPrompt(task, steps, step, files, allowHandoff, developer, compact) 
       '用户原始任务：' + String(task.prompt || ''),
       task.goal ? '完成条件：' + String(task.goal) + '（满足即停，不要做原话之外的事，不要重复已成功的操作）' : '',
       steps.length > 1 ? '全部步骤：\n' + steps.map((s) => (s.idx + 1) + '. ' + s.title + (s.status === 'done' ? '（已完成）' : '')).join('\n') : '',
-      done.length ? '已完成步骤及结果：\n' + done.slice(-4).map((s) => '第 ' + (s.idx + 1) + ' 步：' + clip(s.result, 900)).join('\n') : '',
+      done.length ? '已完成步骤及结果：\n' + done.slice(-4).map((s) => '第 ' + (s.idx + 1) + ' 步：' + clip(s.result, CREATIVE_FLOW.isAssistantAuthoredExternalCreativeTask(task.prompt) ? 6000 : 900)).join('\n') : '',
       '【当前步骤】第 ' + (step.idx + 1) + ' 步：' + step.title,
       step.result ? '当前步骤此前的结果：' + clip(step.result, 1200) : '',
     ];
     // Keep task-engine semantics while removing the duplicated long tool manuals.
-    L.push('此步骤已获用户授权，直接完成实际操作，不要再次询问是否执行。缺只有用户能给的信息/决定（真实地址、本人确认、他自己的选择），或无法判断发送/付款/删除是否已生效且重做会造成重复时，回【需要确认：具体缺什么】停下等答复，不要编造个人信息提交，不要原地重试。');
+    L.push(task.ask_before
+      ? '用户要求执行前先确认。不得进行任何对外操作，回【需要确认：请用户确认是否执行当前步骤】并停下等答复。'
+      : '此步骤已获用户授权，直接完成实际操作，不要再次询问是否执行。缺只有用户能给的信息/决定（真实地址、本人确认、他自己的选择），或无法判断发送/付款/删除是否已生效且重做会造成重复时，回【需要确认：具体缺什么】停下等答复，不要编造个人信息提交，不要原地重试。');
     if (!allowHandoff) L.push('此任务没有浏览器接管入口，不要调用 handoff。若必须由用户本人完成验证码、扫码或本人支付确认，停止该操作并说明需要用户本人处理的具体事项。');
     const scheduleText = String(task.prompt || '') + ' ' + String(step.title || '');
     if (/(定时|准时|到点|每天|每周|\d{1,2}[:：]\d{2}|\d+分钟后|\d+小时后)/i.test(scheduleText)) {
@@ -374,7 +377,9 @@ function stepPrompt(task, steps, step, files, allowHandoff, developer, compact) 
     if (policy.fileDelivery) L.push('【文件下载与交付】只有用户明确要求下载、附件或发给自己时，才执行真实下载 / 交付；优先使用专用下载与文件库工具，不要用 server_ops 的 curl / wget 代替。下载或存库不等于交付，必须确认真实附件已挂载，未成功不能标记完成。');
     if (policy.artifact) L.push('【任务产物】生成的网页、代码、文档等应保存为真实文件并核对大小大于 0；任务系统会自动挂载产物附件，不要把文件名冒充文件库 ID 发送。');
     if (policy.existingPage) L.push('【已有网页】先定位并读取已有页面，再做局部修改；不要在未确认原文件缺失前从零重写。');
-    if (policy.serverOps) L.push('【开发者服务器操作】当前任务来自服务端已验证的开发者账号，用户已授权本任务所需的服务器操作。使用 Baili 原生 server_ops 执行命令，api_settings / console_ops 管理对应设置，read_file / list_files / grep_code / edit_file / write_file 操作站点源码；不要只给用户手工命令，也不要声称没有权限。server_ops 的后台命令返回 running 时，必须用 action=job 轮询同一个 job id，直到 completed=true；只有 success=true 且 exit_code=0 才能汇报成功。失败时读取原始错误并换一种具体写法，不要原样空转重试。');
+    if (policy.serverOps) L.push(task.ask_before
+      ? '【开发者服务器操作】用户要求先确认；不得执行服务器操作，回【需要确认：请用户确认是否执行当前步骤】并停下。'
+      : '【开发者服务器操作】当前任务来自服务端已验证的开发者账号，用户已授权本任务所需的服务器操作。使用 Baili 原生 server_ops 执行命令，api_settings / console_ops 管理对应设置，read_file / list_files / grep_code / edit_file / write_file 操作站点源码；不要只给用户手工命令，也不要声称没有权限。server_ops 的后台命令返回 running 时，必须用 action=job 轮询同一个 job id，直到 completed=true；只有 success=true 且 exit_code=0 才能汇报成功。失败时读取原始错误并换一种具体写法，不要原样空转重试。');
     if (policy.serverCleanup) L.push('【服务器清理安全边界】只清理已确认无用的临时文件、缓存、旧轮转日志、回收站、悬空容器资源或明确点名的旧备份。绝不删除 SRC/src、项目源码目录、.env、config、数据库、用户上传、证书或正在运行依赖的文件；不得仅凭 ZIP 名称推断备份可删。先用只读命令列出完整路径和大小，逐个核实用途；删除只使用已确认的具体路径，不用宽泛通配符；删除后再用独立只读命令复查。拿不准的保留并报告。');
     const acts = readActions(step).filter((a) => a && a.tool);
     if (acts.length) L.push('当前步骤此前中断过。先核对实际状态，避免重复已经成功的发送、发布、付款或删除：\n'
@@ -397,7 +402,9 @@ function stepPrompt(task, steps, step, files, allowHandoff, developer, compact) 
     '【当前步骤】第 ' + (step.idx + 1) + ' 步：' + step.title];
   const bj = new Date(Date.now() + 8 * 3600000).toISOString().replace('T', ' ').slice(0, 19);
   L.push('【当前北京时间】' + bj + '。只做当前步骤，不要因为后面的步骤要等就在当前步骤里等。【准时做某件事】离目标时间不到 5 分钟：在浏览器里用 {"type":"wait_until","time":"HH:mm:ss"} 精确等到点，并把紧接着的发送动作放在同一次 browser 调用的 actions 里，到点立刻执行；离目标时间超过 5 分钟：这一步先结束，回【稍后继续：N秒】（N=剩余秒数减 60，系统会准时叫你回来），不要自己空等、不要反复查时间。已经过点就马上做。');
-  L.push('【授权】用户创建任务时已经明确要求做这件事，等于已授权。直接执行，不要为「要不要做」回【需要确认】。但缺只有用户能给的信息或决定（真实地址/本人确认/他自己的选择）时，回【需要确认：具体缺什么】停下来——系统会把问题发给用户，他的答复会写进任务说明再让你从断点续跑；不要编造个人信息/地址提交，也不要原地重试同一卡点。任务里没给具体内容（比如只说「发一篇作文」「发个问候」）：自己写一份合适的，不要停下来问。只有两种情况才回【需要确认：缺什么】：任务明确要用某个已有的文件 / 原文而你找不到；或无法判断上次是否已经发出（重做会重复发送 / 付款），查了实际结果也查不到。');
+  L.push(task.ask_before
+    ? '【授权】用户要求先确认；不得执行当前步骤，回【需要确认：请用户确认是否执行当前步骤】并停下等答复。'
+    : '【授权】用户创建任务时已经明确要求做这件事，等于已授权。直接执行，不要为「要不要做」回【需要确认】。但缺只有用户能给的信息或决定（真实地址/本人确认/他自己的选择）时，回【需要确认：具体缺什么】停下来——系统会把问题发给用户，他的答复会写进任务说明再让你从断点续跑；不要编造个人信息/地址提交，也不要原地重试同一卡点。任务里没给具体内容（比如只说「发一篇作文」「发个问候」）：自己写一份合适的，不要停下来问。只有两种情况才回【需要确认：缺什么】：任务明确要用某个已有的文件 / 原文而你找不到；或无法判断上次是否已经发出（重做会重复发送 / 付款），查了实际结果也查不到。');
   if (policy.browser) L.push('【浏览器】这是后台任务，用户看不到浏览器画面。你调用 browser 时会自动载入用户保存的登录账号；同一个任务里窗口和页面会保留，再次调用时 url 留空就接着用当前页面。【遇到阻碍时像对话里一样自己想办法】页面没加载、按钮找不到、弹窗遮挡、登录态失效、操作没生效、搜不到结果等普通阻碍：不要求助用户，先换至少 3 种不同的办法（刷新、换入口或路径、换选择器或坐标、等待后重试、换关键词、换页面）都试过仍不行，才可以回【无法完成：原因】。只有这几类必须本人在场、你无法替代的事才请用户接管：扫码、短信验证码、需要本人确认的支付、以及平台的人机验证（自动处理失败后不要反复硬试同一个验证，先换别的路径继续做能做的部分，实在卡住再接管）。接管用 {"type":"handoff","message":"要用户做什么"}，不要索要密码；任务会停在「待确认」等他处理，交还后你再继续。' + (allowHandoff ? '' : '\n【这次没有浏览器接管入口】用户不能接管浏览器窗口，不要用 handoff 动作。遇到必须本人在场的事（扫码 / 短信验证码 / 本人确认的支付 / 人机验证）：先做别的能做的部分，实在卡住就回【需要确认：需要用户本人做什么】，用户会在聊天里看到这句话。'));
 
   const acts = readActions(step).filter((a) => a && a.tool); // 审计事件不是已执行工具，不得混入断点恢复提示
@@ -410,9 +417,11 @@ function stepPrompt(task, steps, step, files, allowHandoff, developer, compact) 
 
   if (policy.existingPage) L.push('【改以前做过的网页】任务要求在已有网页（以前聊天 / 任务里做的，如 xxx.html）基础上修改、重做、加功能时：先 file_library_list（kind:"html"，q 写文件名关键词）确认它在文件库里，再用 edit_html_page（filename 写文件名或 id，会自动把原文读回来）分多处 edits 局部修改，原有玩法 / 布局保持不变；不要 generate_html_page 从零重写。只有文件库里确实找不到才从零生成，并在回复里如实说明「没找到原文件，是重写的」。');
 
-  if (policy.serverOps) L.push('【开发者 = 服务器 root（服务端已验证）】这个任务来自已验证的开发者账号，他明确要求的事你都能做、都已授权：读 / 建 / 改 / 移动 / 删除服务器上的任何文件，执行任意系统命令，装卸软件，重启服务，不要再问一遍「要不要执行」，也不要说「我没有权限」或只给他手工命令。非开发者账号没有这些能力（工具层会拒绝），所以不用考虑别的账号。'
-    + '\n【你有这些工具，先用它们，不要去翻源码找实现】server_ops：本机 root 命令（action=run 带 args.cmd；后台命令返回 running 就轮询同一个 job id，直到 completed=true，只有 success=true 才算成功）；api_settings：API 额度数值（get / set / user_get / user_daily，用户说「每天 300 万 token、签到送 200 万」就直接 set，数字照他的写法）；console_ops：账号权限 / 封号 / 规则 / 限额；read_file / list_files / grep_code / edit_file / write_file：站点源码（路径相对站点根目录，不要自己拼 /www/wwwroot/…）。站点根目录是 server_ops 的默认工作目录，数据目录在它旁边的 baili-data。'
-    + '\n【命令失败怎么办】看返回里的 error 原文，换一种写法重试（路径写对、拆成更简单的命令）；不要原样重试，也不要因为失败就放弃或让用户去手工做。');
+  if (policy.serverOps) L.push(task.ask_before
+    ? '【开发者服务器操作】用户要求先确认；不得执行服务器操作，回【需要确认：请用户确认是否执行当前步骤】并停下。'
+    : '【开发者 = 服务器 root（服务端已验证）】这个任务来自已验证的开发者账号，他明确要求的事你都能做、都已授权：读 / 建 / 改 / 移动 / 删除服务器上的任何文件，执行任意系统命令，装卸软件，重启服务，不要再问一遍「要不要执行」，也不要说「我没有权限」或只给他手工命令。非开发者账号没有这些能力（工具层会拒绝），所以不用考虑别的账号。'
+      + '\n【你有这些工具，先用它们，不要去翻源码找实现】server_ops：本机 root 命令（action=run 带 args.cmd；后台命令返回 running 就轮询同一个 job id，直到 completed=true，只有 success=true 才算成功）；api_settings：API 额度数值（get / set / user_get / user_daily，用户说「每天 300 万 token、签到送 200 万」就直接 set，数字照他的写法）；console_ops：账号权限 / 封号 / 规则 / 限额；read_file / list_files / grep_code / edit_file / write_file：站点源码（路径相对站点根目录，不要自己拼 /www/wwwroot/…）。站点根目录是 server_ops 的默认工作目录，数据目录在它旁边的 baili-data。'
+      + '\n【命令失败怎么办】看返回里的 error 原文，换一种写法重试（路径写对、拆成更简单的命令）；不要原样重试，也不要因为失败就放弃或让用户去手工做。');
   if (policy.serverCleanup) L.push('【做服务器清理时】垃圾 = 临时目录过期文件、各类包管理器 / 构建缓存、旧轮转日志、回收站、悬空 docker 镜像、已停容器、确认多余的旧备份。站点源码、.env、config、数据库、用户上传、证书、正在运行要用的文件不是垃圾，不要当垃圾清；拿不准的保留并在报告里列出。用户明确点名要求清理的目标可以按授权处理，但这不代表允许扩大范围。绝不删除源码目录（包括 SRC/src、项目源码根目录及其子目录），也不要因 ZIP 文件名像备份就推断其一定可删；必须先核实完整路径、用途和是否仍在使用。删除前先用只读命令扫描并列出路径和大小；删除时只针对确认过的具体文件路径，不要使用宽泛通配符；最后用另一条独立只读命令复查删除结果。扫描可以在前面的步骤里做；没有成功的删除命令和删除后复查记录，不要输出【步骤完成】。');
   L.push('【计划可以调整】做的过程中发现计划不对（换路线、某步没必要、要多加一步）：在回复里单独加一行【调整计划：["新的后续步骤1","新的后续步骤2"]】，只写「当前步骤之后」还没做的步骤，系统会把后面的计划换成这个，用户能实时看到。不用调整就不要写。');
   L.push('做完后先用一两句话写结果摘要，最后单独一行只写一个标记：\n【步骤完成】= 真的做完了；【无法完成：原因】；【需要确认：要用户决定什么】；【稍后继续：N分钟】= 要等外部结果，过 N 分钟再来查。没有真的做到就不要写【步骤完成】。');
@@ -660,13 +669,16 @@ function createEngine({ store, runModel, now = Date.now, maxRunning = 3, perUser
     try {
       let steps = await store.steps(id);
       if (!steps.length) {
-        // [2026-12-05 按用户要求] 拆任务功能已删除：不再调用规划模型把任务拆成多步。
-        // 用户原话整体作为唯一步骤，执行时原样发给自有执行器，由它自己规划并一次做完；
-        // 引擎只保留状态记录、对外操作确认和完成验收。parsePlan / shapePlan 不再被调用。
-        const plan = [{ title: shortTitle(task.prompt), external: isExternal(task.prompt) }];
-        await set({ memo: '不拆步骤：原话直接交给执行器执行' });
+        const creativePlan = CREATIVE_FLOW.createSteps(task.prompt);
+        // Most requests remain one-step tasks. Content that must be authored by this
+        // agent and then sent to an external generator has an explicit data handoff.
+        const plan = creativePlan || [{ title: shortTitle(task.prompt), external: isExternal(task.prompt) }];
+        await set({ memo: creativePlan ? '先完成智能体自己的成品创作，再交给目标生成器执行' : '不拆步骤：原话直接交给执行器执行' });
         await store.addStep(id, 0, plan[0].title, plan[0].external);
-        await store.log(id, '不拆步骤：用户原话直接交给执行器一次执行');
+        if (creativePlan) {
+          await store.addStep(id, 1, plan[1].title, plan[1].external);
+          await store.log(id, '已建立内容创作与外部执行两阶段任务');
+        } else await store.log(id, '不拆步骤：用户原话直接交给执行器一次执行');
       }
       for (;;) {
         if (ctl.stop) return;
@@ -696,7 +708,28 @@ function createEngine({ store, runModel, now = Date.now, maxRunning = 3, perUser
         // 就再下载一遍（同一 APK 下三遍）。把成功动作（工具+参数+结果）明确写进提示，成功过的绝不重做。
         const doneActs = actions.filter((a) => a && a.tool && a.ok === true);
         const doneNote = doneActs.length ? '\n\n【已经成功做过的操作（不要重做）】\n' + doneActs.slice(-15).map((a) => '- ' + a.tool + ' ' + clip(a.args, 220) + (a.out ? ' → ' + clip(a.out, 160) : '')).join('\n') + '\n上面已成功的下载/发送/保存不要再做一遍；如果完成判据已经满足，直接回【步骤完成】，不要找别的事做。' : '';
-        const out = await call(task, ctl, { stepIdx: cur.idx, actions, prompt: (steps.length <= 1) ? (task.prompt + (allowHandoff ? '' : '\n\n【浏览器接管】此任务没有浏览器接管入口，不要调用 handoff。若必须由用户本人完成验证码、扫码或本人支付确认，回【需要确认：需要用户本人做什么】停靠等答复。') + (task.goal ? '\n\n【完成判据】' + task.goal : '') + doneNote + (cur.result ? '\n\n【这一步上次的结果】' + clip(cur.result, 1200) + '\n先核对实际状态，已经成功做完的不要重做；确认已完成就直接回完成标记。' : '') + '\n\n' + MARKER_HINT) : stepPrompt(task, steps, cur, files, allowHandoff, !!isDeveloper(task), true) });
+        const creativePlan = CREATIVE_FLOW.createSteps(task.prompt);
+        const creativeAuthoring = !!creativePlan && cur.idx === 0;
+        const normalStepPrompt = (steps.length <= 1)
+          ? task.prompt + (allowHandoff ? '' : '\n\n【浏览器接管】此任务没有浏览器接管入口，不要调用 handoff。若必须由用户本人完成验证码、扫码或本人支付确认，回【需要确认：需要用户本人做什么】停靠等答复。') + (task.goal ? '\n\n【完成判据】' + task.goal : '') + doneNote + (cur.result ? '\n\n【这一步上次的结果】' + clip(cur.result, 1200) + '\n先核对实际状态，已经成功做完的不要重做；确认已完成就直接回完成标记。' : '') + '\n\n' + MARKER_HINT
+          : stepPrompt(task, steps, cur, files, allowHandoff, !!isDeveloper(task), true);
+        const creativeExec = creativePlan && cur.idx === 1
+          ? CREATIVE_FLOW.executionInstruction(task.prompt, steps.find((s) => s.idx === 0 && s.status === 'done')?.result)
+          : '';
+        if (creativePlan && cur.idx === 1 && !creativeExec) {
+          await set({ status: 'failed', memo: '智能体未能保存有效的创作定稿；为避免把创作任务转交给目标生成器，已停止外部执行。' });
+          await store.log(id, '创作阶段缺少有效定稿，未向外部生成器提交任务');
+          return;
+        }
+        const out = await call(task, ctl, {
+          stepIdx: cur.idx, actions,
+          prompt: creativeAuthoring
+            ? CREATIVE_FLOW.authoringInstruction(task.prompt)
+            : creativeExec
+              ? creativeExec + '\n\n' + MARKER_HINT
+              : normalStepPrompt,
+          noTools: creativeAuthoring,
+        });
         rateStreak.delete(id);   // 这次模型调用成功了：限流计数清零
         if (ctl.stop) return;   // 暂停 / 停机：这一步保留为未完成，动作记录已经在库里
         for (const f of (out.files || [])) if (f && f.name && typeof f.content === 'string' && f.content.length < 4000000) {

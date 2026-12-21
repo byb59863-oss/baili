@@ -12,8 +12,11 @@ const DEFERRABLE = {
   video_status: ['查视频下载进度', /视频|抖音|下载进度|video/i],
   transcode_video: ['视频转码 / 压缩', /转码|视频|mp4|mkv|压缩|video/i],
   media_special: ['语音、音乐等特殊媒体生成', /语音|配音|音乐|音频|歌|唱|朗读|数字人|tts|music|audio/i],
+  generate_view: ['生成图表或可视化视图', /图表|可视化|数据图|看板|仪表盘|地图|流程图|曲线图|饼图|柱状图|dashboard|chart|graph|visualization/i],
   douyin_login: ['抖音扫码登录', /抖音|douyin/i],
   set_avatar: ['换测试账号头像', /头像|avatar/i],
+  generate_image: ['生成或编辑图片', /图片|插画|插图|海报|封面|配图|生图|画图|画一|画个|picture|photo|poster|illustration/i],
+  run_code: ['运行代码或计算数据', /代码|脚本|运行|计算|数据|行情|回测|量化|股票|币安|binance|python|javascript|sql/i],
 };
 
 function loadDef(list) {

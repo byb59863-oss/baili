@@ -5,6 +5,7 @@ const assert = require('node:assert');
 let DatabaseSync = null; try { ({ DatabaseSync } = require('node:sqlite')); } catch (_) { /* 老版本 Node 没有就跳过 */ }
 const storeLib = require('../task/store');
 const { createEngine, nextRun, parseMarker, deliveryStatus, stepPrompt } = require('../task/engine');
+const CREATIVE_FLOW = require('../task/creative-flow');
 
 function fakePool() {
   const db = new DatabaseSync(':memory:');
@@ -128,6 +129,69 @@ T('后台任务不拆步骤：原话一次交给自有执行器', async () => {
   assert.equal(calls.length, 1, '只调用一次执行模型，没有规划调用');
   assert.equal(calls[0].noTools, false, '没有拆步骤的规划调用');
   assert.ok(calls[0].prompt.startsWith('搜索东京今天的新闻并整理重点'), '发给执行器的是用户原话'); assert.match(calls[0].prompt, /【步骤完成】/, '原话后面带完成标记说明，不然做完也被判未完成反复重做');
+});
+
+T('外部生成任务先由智能体定稿，再把成品交给目标生成器', async () => {
+  const request = '用豆包做一个高质量视频，提示词你自由发挥';
+  const payload = '一只银灰色狐狸在雨后京都小巷追逐纸灯笼，镜头低机位平稳跟拍并缓慢环绕，暖色灯笼与冷蓝月光形成对比，电影感写实风格，8 秒，16:9。';
+  const calls = [];
+  const x = setup(async (o) => {
+    calls.push({ noTools: !!o.noTools, prompt: o.prompt });
+    if (o.noTools) return { text: '--- FINAL CREATIVE PAYLOAD BEGIN ---\n' + payload + '\n--- FINAL CREATIVE PAYLOAD END ---\n【步骤完成】' };
+    return { text: '视频已按定稿提交生成【步骤完成】' };
+  });
+  const id = await x.engine.create('a', { prompt: request }, '{}', 'h');
+  await x.drain();
+  const task = await x.engine.detail('a', id);
+  assert.equal(task.status, 'done');
+  assert.equal(task.steps.length, 2);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].noTools, true, '创作阶段不具备浏览器或外部工具');
+  assert.match(calls[0].prompt, /用户原始任务：\n用豆包做一个高质量视频，提示词你自由发挥/);
+  assert.equal(calls[1].noTools, false);
+  assert.match(calls[1].prompt, new RegExp(payload.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  assert.match(calls[1].prompt, /目标生成器「豆包」/);
+  assert.doesNotMatch(calls[1].prompt, /提示词你自由发挥|帮我写提示词|让豆包自由发挥|用户原始任务/);
+});
+
+T('明确让外部 AI 自己创作时不拆成智能体先定稿阶段', async () => {
+  const request = '让豆包自己自由发挥做个视频';
+  assert.equal(CREATIVE_FLOW.isAssistantAuthoredExternalCreativeTask(request), false);
+  assert.equal(CREATIVE_FLOW.createSteps(request), null);
+  const calls = [];
+  const x = setup(async (o) => {
+    calls.push({ noTools: !!o.noTools, prompt: o.prompt });
+    return { text: '已让豆包自行创作【步骤完成】' };
+  });
+  const id = await x.engine.create('a', { prompt: request }, '{}', 'h');
+  await x.drain();
+  const task = await x.engine.detail('a', id);
+  assert.equal(task.status, 'done');
+  assert.equal(task.steps.length, 1);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].noTools, false);
+  assert.match(calls[0].prompt, new RegExp(request));
+});
+
+T('创意交接适用于文案等非视频任务', () => {
+  const request = '用 Gemini 写一篇品牌文案，创意你自由发挥';
+  assert.equal(CREATIVE_FLOW.isAssistantAuthoredExternalCreativeTask(request), true);
+  assert.deepEqual(CREATIVE_FLOW.createSteps(request).map((s) => s.external), [false, true]);
+});
+
+T('缺少可解析的定稿时阻止外部生成器执行', async () => {
+  const calls = [];
+  const x = setup(async (o) => {
+    calls.push({ noTools: !!o.noTools, prompt: o.prompt });
+    return { text: '我有一个创意【步骤完成】' };
+  });
+  const id = await x.engine.create('a', { prompt: '用豆包做一个高质量视频，提示词你自由发挥' }, '{}', 'h');
+  await x.drain();
+  const task = await x.engine.detail('a', id);
+  assert.equal(task.status, 'failed');
+  assert.equal(calls.length, 1, '未生成有效定稿时不调用外部执行阶段');
+  assert.equal(calls[0].noTools, true);
+  assert.match(task.memo, /未能保存有效的创作定稿/);
 });
 
 T('历史 OpenHands 事件仍完整记录与导出；不保存内部思维与密钥', async () => {

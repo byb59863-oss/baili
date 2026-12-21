@@ -1,0 +1,24 @@
+[Unit]
+Description=Baili Node.js application
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=www
+Group=www
+WorkingDirectory=/var/www/baili
+Environment=NODE_ENV=production
+Environment=PORT=3000
+Environment=DATA_DIR=/var/lib/baili
+EnvironmentFile=-/etc/baili/baili.env
+ExecStart=/usr/bin/node /var/www/baili/server.js
+Restart=always
+RestartSec=3
+KillSignal=SIGTERM
+TimeoutStopSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

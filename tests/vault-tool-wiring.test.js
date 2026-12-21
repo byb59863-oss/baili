@@ -17,7 +17,7 @@ V.init(dir, '');
   assert.strictEqual(lb.found, 0, 'bob 看不到 alice 的账号');
   const ln = JSON.parse(await core.executeTool({}, 'm', 'account_save', { site: 'a.com', username: 'u' }, '', () => {}, {}));
   assert.ok(!ln.ok, '没有 owner 不能存');
-  const offered = core.buildTools({ aegntToolSnapshot: () => ({ list: [] }.list) }, 'x', [], new Set()).map((t) => t.function.name);
+  const offered = core.buildTools({ aegntToolSnapshot: () => ({ list: [] }.list) }, '登录某网站账号', [], new Set()).map((t) => t.function.name);
   assert.ok(offered.includes('account_save') && offered.includes('account_lookup'), '模型能看到账号保险库工具');
   assert.ok(core.toolEffect('account_lookup') === 'read' && core.toolEffect('account_save') === 'write');
   fs.rmSync(dir, { recursive: true, force: true });

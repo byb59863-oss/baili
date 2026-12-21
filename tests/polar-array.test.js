@@ -23,7 +23,9 @@ test('环形阵列：spanDeg<360 时首尾都放；startDeg 生效', () => {
   near(inst[0].polar.angle, Math.PI / 2); near(inst[1].polar.angle, Math.PI); near(inst[2].polar.angle, 1.5 * Math.PI);
 });
 
-test('环形阵列：编译出的页面对每个实例整体绕轴转（位置+朝向），与整体刚体旋转等价（用真 three 核对）', () => {
+test('环形阵列：编译出的页面对每个实例整体绕轴转（位置+朝向），与整体刚体旋转等价（用真 three 核对）', {
+  skip: require('node:fs').existsSync(require('../aegnt/three-kit').THREE_VENDOR_PATH()) ? false : 'requires the separately installed three.js vendor bundle',
+}, () => {
   // r187 是 IIFE 全局包（var THREE=...），不能 require；放进 vm 里取出 THREE
   const sb = { console }; sb.window = sb; sb.self = sb; sb.globalThis = sb;
   require('vm').runInNewContext(require('fs').readFileSync(require('../aegnt/three-kit').THREE_VENDOR_PATH(), 'utf8'), sb);

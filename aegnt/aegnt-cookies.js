@@ -116,6 +116,22 @@ async function attachDb(pool, table) {
       if (!done) { failed++; console.error('[cookies] ⚠⚠ 用户 ' + String(r.k).slice(2, 10) + ' 的登录态用新旧密钥都解不开，保留原密文不覆盖'); }
       users[String(r.k).slice(2)] = v;
     }
+    const localUsers = Object.assign({}, FILE_USERS, DB.users);
+    for (const uid of Object.keys(localUsers)) {
+      if (users[uid]) continue;
+      const raw = localUsers[uid];
+      let plain = null;
+      for (const key of [MASTER, FILE_KEY]) {
+        try { plain = decrypt(raw, key); break; } catch (_) { /* 尝试可用的旧密钥 */ }
+      }
+      if (plain === null) {
+        console.error('[cookies] ⚠ 用户 ' + String(uid).slice(0, 8) + ' 的文件登录态无法迁入数据库，保留原密文');
+        continue;
+      }
+      users[uid] = encrypt(plain);
+      await up('u:' + uid, users[uid]);
+      migrated++;
+    }
     DB.users = users;
     if (km && !failed) await pool.query(`DELETE FROM ${table} WHERE k='master'`);
     else if (km) console.error('[cookies] ⚠ 有 ' + failed + ' 个用户迁移失败，保留 master 行以便恢复');

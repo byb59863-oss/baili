@@ -55,9 +55,10 @@ test('场景：第1轮做了一步后被打断 → 第2轮看得到、读得到'
   assert.match(r2.content, /9 分/);
   const first = seen[0];
   assert.ok(first.tools.includes('recall_conversation'), '第 2 轮要有 recall 工具');
-  assert.match(first.sys, /第1轮［被打断］/, '目录里要标出第 1 轮被打断');
-  assert.match(first.sys, /browser/, '目录里要有第 1 轮用过的工具');
-  assert.match(first.sys, /评分 9 分/, '被打断那一轮最后几步的结果要直接带在提示里');
+  const prompt = first.msgs.filter((m) => m.role === 'user').at(-1).content;
+  assert.match(prompt, /第1轮［被打断］/, '目录里要标出第 1 轮被打断');
+  assert.match(prompt, /browser/, '目录里要有第 1 轮用过的工具');
+  assert.match(prompt, /评分 9 分/, '被打断那一轮最后几步的结果要直接带在提示里');
   // recall 读回的是完整返回（不是被压缩的摘要）
   const toolMsg = seen[1].msgs.filter((m) => m.role === 'tool').pop();
   assert.ok(toolMsg.content.includes('评分 9 分') && toolMsg.content.length > 11000, 'recall step 应返回完整内容，实际长度 ' + toolMsg.content.length);

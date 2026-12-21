@@ -15,6 +15,11 @@ test('detects common CAPTCHA widget identifiers', () => {
   assert.equal(r.source, 'visible_widget');
 });
 
+test('does not treat an incidental CAPTCHA mention as a challenge', () => {
+  assert.equal(detectHumanVerification({ text: 'This article compares CAPTCHA providers and their pricing.' }), null);
+  assert.equal(detectHumanVerification({ text: 'Please complete the CAPTCHA challenge to continue.' }).detected, true);
+});
+
 test('does not mistake a normal SMS verification prompt for a CAPTCHA', () => {
   assert.equal(detectHumanVerification({ text: '请输入短信验证码，我们已发送 6 位数字到你的手机。' }), null);
 });

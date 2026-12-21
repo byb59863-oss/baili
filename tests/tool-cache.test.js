@@ -91,8 +91,8 @@ test('invalidateToolCache 可重复调用且不抛错', () => {
 
 test('开发者与普通用户的工具缓存隔离，普通用户拿不到 root / 手机工具', () => {
   const deps = mkDeps();
-  const dev = agent.buildTools(deps, '普通任务', [], new Set(), { developer: true });
-  const user = agent.buildTools(deps, '普通任务', [], new Set(), { developer: false });
+  const dev = agent.buildTools(deps, '查看手机短信', [], new Set(), { developer: true });
+  const user = agent.buildTools(deps, '查看手机短信', [], new Set(), { developer: false });
   assert.ok(names(dev).includes('server_ops'));
   assert.ok(names(dev).includes('phone_control'));
   assert.ok(!names(user).includes('server_ops'));

@@ -186,7 +186,7 @@ test('team.js: workers have FS inspection tools, high/medium effort, and autoRev
     userText: '请检查代码并查资料对比',
   });
 
-  assert.match(out, /【审核员】[\s\S]*PASS/);
+  assert.match(out, /【审核员 PASS】[\s\S]*PASS/);
   assert.ok(seenEfforts.some((x) => x.effort === 'high' && /代码员工/.test(x.sys)));
   assert.ok(seenEfforts.some((x) => x.effort === 'medium' && /审核员/.test(x.sys)));
 });

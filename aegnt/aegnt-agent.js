@@ -204,6 +204,18 @@ function compactHistory(messages, sessionId, opts) {
   const st = sessionId ? _getCompactState(sessionId) : null;
   const compactedSet = st ? st.compacted : _compacted;
   const protect = protectedReadMsgs(messages, o.readKeepFull != null ? o.readKeepFull : 6, toolMax);   // 最近几份读文件的返回原样保留
+  const seenToolResults = new Set();
+  for (let i = messages.length - 1; i >= 1; i--) {
+    const m = messages[i];
+    if (!m || m.role !== 'tool' || typeof m.content !== 'string' || m.content.length < 200) continue;
+    const key = String(m.name || '') + '\u0000' + m.content;
+    if (i < messages.length - keep && seenToolResults.has(key)) {
+      m.content = '（与后续同名工具的返回内容完全相同，详见后续结果。）';
+      compactedSet.add(m);
+    } else {
+      seenToolResults.add(key);
+    }
+  }
   for (let i = 1; i < messages.length - keep; i++) {
     const m = messages[i];
     if (!m || protect.has(m)) continue;
@@ -2653,7 +2665,7 @@ function buildTools(deps, taskText, attachments, banned, opts) {
   const is3dTask = R3.isThreeDTask(taskText);
   const forceModel = !giveUp && R3.isSpecRoute(taskText);   // 只有要导出 glb 时才走规格（route3d.isSpecRoute）
   const specOffered = is3dTask && !giveUp && (forceModel || R3.wantsGlb(taskText));   // 规格工具只在需要时提供
-  const effBanned0 = forceModel ? new Set([...(banned || []), 'generate_html_page', 'generate_view']) : banned;
+  const effBanned0 = !giveUp && (forceModel || R3.wantsGlb(taskText)) ? new Set([...(banned || []), 'generate_html_page', 'generate_view']) : banned;
   // 3D 物体任务里，generate_image 只会出一张图、不是模型，用户没要图时不给它（之前规格连续失败后模型会退回生图）。
   const wantsPicture = IMAGE_WANT_RE.test(String(taskText || ''));
   const effBanned1 = (is3dTask && !wantsPicture) ? new Set([...(effBanned0 || []), 'generate_image']) : effBanned0;
@@ -4493,7 +4505,7 @@ ${financeTask ? `
 ## 项目文件（只读，路径相对项目根目录）
 ${projIndex}
 ` : ''}${browserSt.installed ? '' : `
-（提示：这一轮没有 browser 工具。原因：${browserSt.reason || '未知'}。用户要打开浏览器 / 网页测试时，如实说出这个原因；如果你有 server_ops 工具，先用它排查（例如在项目目录跑 node -e "console.log(require('./aegnt/aegnt-browser').status())"），能修就修，不要只说做不到。参考安装方法：${BR.INSTALL_HINT}）
+（提示：这一轮没有 browser 工具。原因：${browserSt.reason || '未知'}。用户要打开浏览器 / 网页测试时，如实说出这个原因；如果你有 server_ops 工具，先用它排查（例如在项目目录跑 node -e "console.log(require(process.cwd() + '/aegnt/aegnt-browser').status())"），能修就修，不要只说做不到。参考安装方法：${BR.INSTALL_HINT}）
 `}${attachNote}
 ${previousContext ? '\n同一段对话的历史（必须接上）：\n' + previousContext.slice(0, 11000) : ''}
 ${state._dialogueInjection || ''}${(browserSt.installed && state.owner) ? VAULT.section(state.owner) : ''}
@@ -4624,7 +4636,8 @@ ${browserSt.installed && state.owner ? '【通用登录态处理链】首次打�
       state._plan = initPlan;
       state._planFails = 0;
       messages.push({ role: 'user', content: require('./adaptive-planner').formatForPrompt(initPlan) });
-      emit('note', { text: '[planner] 已生成 ' + initPlan.subtasks.length + ' 个子任务的执行计划' });
+      const visibleSteps = initPlan.subtasks.slice(0, 4).map((st) => st.id + '. ' + st.desc);
+      emit('note', { text: '[planner] 已生成 ' + initPlan.subtasks.length + ' 步计划（约 ' + initPlan.estimatedSteps + ' 次工具步骤）：' + visibleSteps.join('；') + (initPlan.subtasks.length > visibleSteps.length ? '；其余步骤见计划' : '') });
     } catch (_) { /* [P0] 故意忽略：计划注入失败不影响主流程 */ }
   }
 

@@ -66,20 +66,45 @@ test('工具裁剪：提到才给，没提到的可用 load_tools 取回', () =>
   assert.match(d.load({ names: ['nope'] }, offered), /"ok":false/);
 });
 
+test('PR #1 工具按需加载：普通问答延迟图片与代码执行工具，但可按需取回', () => {
+  const tools = ['browser', 'generate_image', 'run_code'].map(def);
+  const d = D.apply(tools, '你好');
+  assert.deepStrictEqual(tools.map((t) => t.function.name), ['browser', 'load_tools']);
+  const offered = new Set(tools.map((t) => t.function.name));
+  assert.match(d.load({ names: ['generate_image', 'run_code'] }, offered), /"ok":true/);
+  assert.ok(offered.has('generate_image') && offered.has('run_code'));
+});
+
+test('新增的可视化工具在无相关意图时延迟加载，图表请求仍直接提供', () => {
+  const tools = ['browser', 'generate_view'].map(def);
+  D.apply(tools, '你好');
+  assert.ok(!tools.some((t) => t.function.name === 'generate_view'));
+  const chartTools = ['browser', 'generate_view'].map(def);
+  D.apply(chartTools, '请生成一个数据图表');
+  assert.ok(chartTools.some((t) => t.function.name === 'generate_view'));
+});
+
 test('输入组成统计', () => {
   const s = C.measure([{ role: 'system', content: 'ab' }, { role: 'tool', name: 'browser', content: 'abcd' }, { role: 'user', content: [{ type: 'image_url' }] }], [def('a')]);
   assert.deepStrictEqual([s.system, s.toolResults, s.browserResults, s.images, s.toolCount], [2, 4, 4, 1, 1]);
-  assert.match(C.line(1, s, { prompt_tokens: 66000 }), /接口输入 66\.0k token/);
+  assert.strictEqual(s.totalChars, 2 + 4 + JSON.stringify([def('a')]).length);
+  assert.ok(s.estimatedTokens.total > 0);
+  assert.match(C.line(1, s, { prompt_tokens: 66000 }), /接口实测输入 66\.0k token/);
+  const wide = [def('a'), def('b')];
+  const measured = C.measure([], wide.slice(0, 1), { toolDefBaselineChars: JSON.stringify(wide).length });
+  assert.equal(measured.toolDefSavedChars, JSON.stringify(wide).length - JSON.stringify(wide.slice(0, 1)).length);
+  assert.match(C.line(1, measured), /按需加载前少/);
 });
 
 test('聊天循环：load_tools 后能调用取回的工具；收尾不再请模型核对员；每轮有 [ctx] 记录', async () => {
   const realPost = axios.post;
-  const seen = []; let noToolCalls = 0;
+  const seen = [], systems = []; let noToolCalls = 0;
   const tc = (name, args) => ({ role: 'assistant', content: '', tool_calls: [{ id: 'c' + seen.length, type: 'function', function: { name, arguments: JSON.stringify(args) } }] });
   const script = [tc('load_tools', { names: ['server_ops'] }), { role: 'assistant', content: '看过了，这次没有做任何改动。' }];
   axios.post = async (url, payload) => {
     if (!payload.tools) { noToolCalls++; return { data: { choices: [{ finish_reason: 'stop', message: { content: 'OK' } }] } }; }
     seen.push(payload.tools.map((t) => t.function.name));
+    systems.push(payload.messages[0].content);
     const m = script.shift();
     return { data: { choices: [{ finish_reason: m.tool_calls ? 'tool_calls' : 'stop', message: m }] }, usage: {} };
   };
@@ -94,6 +119,8 @@ test('聊天循环：load_tools 后能调用取回的工具；收尾不再请模
     assert.match(r.content, /没有做任何改动/);
     assert.ok(seen[0].includes('load_tools') && !seen[0].includes('server_ops'), seen[0].join(','));
     assert.ok(seen[1].includes('server_ops'));
+    assert.doesNotMatch(systems[0], /generate_image/);
+    assert.match(systems[0], /本轮没有删除工具/);
     assert.strictEqual(noToolCalls, 0);
     assert.strictEqual(notes.filter((n) => n.startsWith('[ctx]')).length, 2);
     console.log('# tools first round:', seen[0].length, notes[0]);

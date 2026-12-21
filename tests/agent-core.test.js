@@ -35,6 +35,19 @@ describe('ReAct 核心循环', () => {
       assert.ok((messages[1].content).includes('已压缩'));
     });
 
+    test('旧的完全重复工具结果折叠，最近结果保留', () => {
+      const result = 'same result '.repeat(30);
+      const messages = [
+        { role: 'system', content: 'sys' },
+        { role: 'tool', name: 'web_search', content: result },
+        ...Array.from({ length: 6 }, (_, i) => ({ role: 'user', content: 'recent-' + i })),
+        { role: 'tool', name: 'web_search', content: result },
+      ];
+      compactHistory(messages, 'test-dedupe-1');
+      assert.match(messages[1].content, /完全相同/);
+      assert.equal(messages[messages.length - 1].content, result);
+    });
+
     test('删除旧assistant的reasoning_content', () => {
       const messages = [
         { role: 'system', content: 'sys' },
