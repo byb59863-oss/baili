@@ -379,13 +379,16 @@ T('暂停正在等接管的任务：放掉等待；运行中用时实时累计�
 });
 
 
-T('没开「先问我」时模型回【需要确认】：当作没做完让它自己决定重做；等待可以精确到秒', async () => {
+T('模型回【需要确认】：停在 confirm 等用户答复，答复 amend 后续跑；等待可以精确到秒', async () => {
   let n = 0;
   const { engine, drain, clock } = setup(async (o) => {
     if (o.noTools) return { text: '[{"title":"发送邮件"}]' };
     n++; return n === 1 ? { text: '不确定【需要确认：要发吗】' } : n === 2 ? { text: '还差 40 秒【稍后继续：40秒】' } : { text: '发了【步骤完成】' };
   });
   const id = await engine.create('a', { prompt: '发邮件' }, '{}', 'h');
+  await drain();
+  assert.equal((await engine.detail('a', id)).status, 'confirm', '缺用户决定先停靠，不原地重试');
+  await engine.amend('a', id, { note: '要发' }, '{}', 'h');
   await drain(); clock.t += 6000; await drain();
   let t = await engine.detail('a', id);
   assert.equal(t.status, 'waiting'); assert.ok(t.nextRunAt - clock.t > 30000 && t.nextRunAt - clock.t <= 40000);
@@ -393,13 +396,13 @@ T('没开「先问我」时模型回【需要确认】：当作没做完让它�
   assert.equal((await engine.detail('a', id)).status, 'done');
 });
 
-T('没开「先问我」：模型一直提问也不会停下来问人，试满后标失败；任务始终只有一步', async () => {
+T('模型提问：停在 confirm 等答复只跑一次，不原地重试烧 token；任务始终只有一步', async () => {
   const { engine, drain, clock } = setup(async (o) => ({ text: '没有原文【需要确认：作文呢】' }));
   const id = await engine.create('a', { prompt: '发作文' }, '{}', 'h');
   for (let i = 0; i < 4; i++) { await drain(); clock.t += 6000; }
   const t = await engine.detail('a', id);
   assert.equal(t.total, 1); assert.deepEqual(t.steps.map((x) => x.title), ['发作文']);
-  assert.equal(t.status, 'failed');
+  assert.equal(t.status, 'confirm');
 });
 
 T('执行中可以调整后面的计划；详情带每步的动作日志、尝试次数和交付结果', async () => {
@@ -583,19 +586,19 @@ T('敏感信息不落库：prompt/title/actions/result 打码，执行仍用内�
   let feedDuring = null;
   const x = setup(async (o) => {
     if (o.noTools) return { text: '[{"title":"填写结账表单"}]' };
-    o.onEvent('tool_call', { callId: 'b1', tool: 'browser', args: { actions: [{ type: 'form_fill', fields: [{ label: '卡号', value: '6222020202020202020' }] }] } });
+    o.onEvent('tool_call', { callId: 'b1', tool: 'browser', args: { actions: [{ type: 'form_fill', fields: [{ label: '卡号', value: '4111111111111111' }] }] } });
     feedDuring = await x.engine.feed('a');
-    o.onEvent('observation', { callId: 'b1', tool: 'browser', ok: true, preview: 'form_fill 卡号 6222020202020202020 已填' });
-    return { text: '已填好，卡号 6222020202020202020【步骤完成】' };
+    o.onEvent('observation', { callId: 'b1', tool: 'browser', ok: true, preview: 'form_fill 卡号 4111111111111111 已填' });
+    return { text: '已填好，卡号 4111111111111111【步骤完成】' };
   });
-  const id = await x.engine.create('a', { conv: 'c1', prompt: '去结账，卡号 6222020202020202020 安全码 123 有效期 12/28' }, '{}', 'h');
+  const id = await x.engine.create('a', { conv: 'c1', prompt: '去结账，卡号 4111111111111111 安全码 123 有效期 12/28' }, '{}', 'h');
   await x.drain();
   const stored = await x.store.get(id);
-  assert.ok(!stored.prompt.includes('6222020202020202020') && !stored.title.includes('6222'), '落库 prompt/title 打码');
-  assert.ok(x.prompts.some((p) => p.includes('6222020202020202020')), '执行 prompt 用内存原文（不然没法填卡）');
+  assert.ok(!stored.prompt.includes('4111111111111111') && !stored.title.includes('6222'), '落库 prompt/title 打码');
+  assert.ok(x.prompts.some((p) => p.includes('4111111111111111')), '执行 prompt 用内存原文（不然没法填卡）');
   const d = await x.engine.detail('a', id);
-  assert.ok(!JSON.stringify(d).includes('6222020202020202020'), 'detail 不回明文');
+  assert.ok(!JSON.stringify(d).includes('4111111111111111'), 'detail 不回明文');
   const exp = await x.engine.exportLog('a', id);
-  assert.ok(!exp.body.includes('6222020202020202020'), 'exportLog 不回明文');
+  assert.ok(!exp.body.includes('4111111111111111'), 'exportLog 不回明文');
   assert.ok(feedDuring && feedDuring.active[0] && /填写表单/.test(feedDuring.active[0].progress || ''), 'feed slim 带 progress 人话状态：' + JSON.stringify(feedDuring && feedDuring.active[0]));
 });

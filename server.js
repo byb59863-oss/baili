@@ -1984,6 +1984,21 @@ function wjSigSess(url) {   // 文件库文件的签名地址：?id=..&e=..&o=..
   if (!/^[a-f0-9]{24}$/.test(id) || !/^\d+$/.test(e) || Number(e) < Date.now() || !o || u.searchParams.get('dl') === '1') return null;
   return KEYS.hmacOk('link', 'wjf|' + id + '|' + o + '|' + e, sg) ? { sub: o } : null;
 }
+// 已保存网页里嵌的 wenjian 地址可能带着早已过期的签名：服务端每次出页面都要把过期/快过期/未签名的
+// 统一换成新签名（以前只认未签名，存量页面在 Baili 浏览器里打开整页 401，2026-12-21 12:56 实测）。
+function resignWjHtml(html, owner, ttlMs) {
+  if (!owner) return String(html || '');
+  const soon = Date.now() + 5 * 60000;
+  return String(html || '').replace(/\/api\/wenjian\/file\?id=([a-f0-9]{24})(&[^\s"'<>]*)?/g, (m, n, qs) => {
+    const em = /[?&]e=(\d+)/.exec(qs || '');
+    if (em && Number(em[1]) >= soon) return m;   // 签名还有效：不动
+    const e = Date.now() + (ttlMs || 6 * 3600 * 1000);
+    const sig = '&e=' + e + '&o=' + encodeURIComponent(String(owner)) + '&s=' + wjSig(n, String(owner), e);
+    if (!qs) return '/api/wenjian/file?id=' + n + sig;
+    if (em) return '/api/wenjian/file?id=' + n + sig;   // 旧签名整段换新
+    return m + sig;   // orig/poster 等参数保留
+  });
+}
 const mediaSig = (name, exp) => KEYS.hmac('link', 'media|' + name + '|' + exp);
 function mediaSigOk(name, url) {
   const m = /[?&]e=(\d+)&s=([\w-]+)/.exec(String(url || ''));
@@ -2086,8 +2101,7 @@ function previewSweep() {
 function previewPut(html, filename, owner) {
   previewSweep();
   const token = crypto.randomBytes(12).toString('hex');
-  const body = String(html || '').replace(/\/media-files\/([a-f0-9]{24}\.mp4)/g, '/preview-page/' + token + '/m/$1')
-    .replace(/\/api\/wenjian\/file\?id=([a-f0-9]{24})(?![\w&])/g, (m, n) => { if (!owner) return m; const e = Date.now() + PREVIEW_TTL; return m + '&e=' + e + '&o=' + encodeURIComponent(String(owner)) + '&s=' + wjSig(n, String(owner), e); });   // 文件库里的视频：验收用的浏览器没有登录态，带签名才播得出来（之前这里漏了，验收时文库视频全 401，AI 就跑去查站点、登录站点）
+  const body = resignWjHtml(String(html || '').replace(/\/media-files\/([a-f0-9]{24}\.mp4)/g, '/preview-page/' + token + '/m/$1'), owner, PREVIEW_TTL);   // 文件库里的视频：验收浏览器无登录态，带新签名才播得出来（过期签名也要换）
   previewPages.set(token, { html: body, name: String(filename || 'page.html'), exp: Date.now() + PREVIEW_TTL });
   const origin = PUBLIC_ORIGIN.resolvePublicOrigin(cfg('PREVIEW_ORIGIN', ''), cfg('SITE_URL', ''), PORT);
   return origin + '/preview-page/' + token + '.html';
@@ -6138,14 +6152,30 @@ if (ex.dropped) notes.push('（一次最多同时开 ' + frontAgent.MAX_SPAWN + 
     for (const id of ids) {
       const label = '「' + norm((museList.find((t) => t.id === id) || {}).title || '') + '」';   // 标题打码后再进回复
       try {
+        const replyNote0 = act === 'resume' ? String(([...(Array.isArray(allMessages) ? allMessages : [])].reverse().find((m) => m && m.role === 'user') || {}).content || '').replace(/^【情绪[:：][^】]*】\s*/, '').trim() : '';
         if (act === 'resume') {
-          const info = await taskEngine.resumeInfo(sub, id);   // 先看状态：只有没做成 / 已暂停 / 等待中的才能继续
+          const info = await taskEngine.resumeInfo(sub, id);
+          // 停在 confirm 等答复 + 用户给了实质答复：走 amend 把答复写进说明续跑，不走 approve/resume
+          if (info.status === 'confirm' && replyNote0 && !frontAgent.isConfirmOnly(replyNote0)) {
+            await taskEngine.amend(sub, id, { note: replyNote0.slice(0, 1500) }, session, host);
+            handled++; console.warn('[muse] 用户答复已写进任务说明并续跑：' + label + ' ← ' + replyNote0.slice(0, 40));
+            continue;
+          }
           if (!info.resumable) { notes.push(label + ({ queued: '已经在排队了', running: '正在做，不用再继续', confirm: '在等你确认，说「同意」就开始', done: '已经做完了' }[info.status] || '现在的状态没法继续') + '。'); continue; }
           if (info.needsSecret) {   // 库里只有打码版：从最近的聊天里在内存里补回原文（不落库）；补不回来就让用户重给，绝不拿打码版假装原文去跑
             const orig = frontAgent.recentSensitiveUserText(allMessages, redactText);
             if (orig) await taskEngine.reprime(sub, id, orig);
             else { notes.push(label + '里有银行卡等敏感信息，原文只在内存里保留、现在已经没有了。你在这里重新发一次需要用的信息，我再接着做。'); continue; }
           }
+        }
+        // 用户这句是实质答复（不是纯「继续」）时，resume 必须把答复写进任务说明再续跑：
+        // 执行员看不到聊天，只 resume 等于答复没给它，它会拿旧说明在同一卡点再问一遍（2026-12-21「你自己编一个」事故）。
+        const replyNote = replyNote0;
+        const targetTask = museList.find((t) => t.id === id);
+        if (replyNote && !frontAgent.isConfirmOnly(replyNote) && targetTask && ['confirm', 'failed', 'paused', 'waiting'].includes(targetTask.status)) {
+          await taskEngine.amend(sub, id, { note: replyNote.slice(0, 1500) }, session, host);
+          handled++; console.warn('[muse] 用户答复已写进任务说明并续跑：' + label + ' ← ' + replyNote.slice(0, 40));
+          continue;
         }
         const r = await taskEngine.action(sub, id, act, session, host);
         if (r && r.changed === false) notes.push(label + '现在的状态没法' + VERB[act] + '，我没有动它。');
@@ -6372,8 +6402,7 @@ function profileBrief(sub) {
     http: axios, secret: SESSION_SECRET, keys: KEYS,
     gdClientId: cfg('GDRIVE_CLIENT_ID', '') || GOOGLE_CLIENT_ID, gdClientSecret: cfg('GDRIVE_CLIENT_SECRET', '') || cfg('GOOGLE_CLIENT_SECRET', ''),
     onGdConnected: async (o) => { gdModeCache.delete(String(o)); try { await migrateToDrive(o); } catch (e) { console.warn('[云盘记录] 搬迁失败：' + e.message); } },   // 文件页重新连接云盘后：把本站的聊天记录搬进云盘
-    signMediaHtml: (h, owner) => String(h).replace(/\/media-files\/([a-f0-9]{24}\.mp4)(?![\w?])/g, (m, n) => { const e = Date.now() + 6 * 3600 * 1000; return m + '?e=' + e + '&s=' + mediaSig(n, e); })
-      .replace(/\/api\/wenjian\/file\?id=([a-f0-9]{24})(?![\w&])/g, (m, n) => { const e = Date.now() + 6 * 3600 * 1000; return m + '&e=' + e + '&o=' + encodeURIComponent(String(owner)) + '&s=' + wjSig(n, String(owner), e); }),   // 文件库里的网页：站内视频地址带上签名
+    signMediaHtml: (h, owner) => resignWjHtml(String(h).replace(/\/media-files\/([a-f0-9]{24}\.mp4)(\?[^\s"'<>]*)?/g, (m, n, qs) => { const em = /[?&]e=(\d+)/.exec(qs || ''); if (em && Number(em[1]) >= Date.now() + 5 * 60000) return m; const e = Date.now() + 6 * 3600 * 1000; return '/media-files/' + n + '?e=' + e + '&s=' + mediaSig(n, e); }), owner),   // 文件库里的网页：站内视频地址带上新签名（过期也换）
     beforeGdDisconnect: (o) => pullBackFromDrive(o),                                                                                          // 断开前：先把云盘里的聊天记录取回本站
     gdOrigin: cfg('GDRIVE_ORIGIN', ''),   // 可选：回调地址的域名，默认取访问用的域名（例如 https://baili.bond）
   }));

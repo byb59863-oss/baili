@@ -362,7 +362,7 @@ function stepPrompt(task, steps, step, files, allowHandoff, developer, compact) 
       step.result ? '当前步骤此前的结果：' + clip(step.result, 1200) : '',
     ];
     // Keep task-engine semantics while removing the duplicated long tool manuals.
-    L.push('此步骤已获用户授权，直接完成实际操作，不要再次询问是否执行。仅当指定的已有文件确实找不到，或无法判断发送/付款/删除是否已生效且重做会造成重复时，才说明缺失或需要确认。');
+    L.push('此步骤已获用户授权，直接完成实际操作，不要再次询问是否执行。缺只有用户能给的信息/决定（真实地址、本人确认、他自己的选择），或无法判断发送/付款/删除是否已生效且重做会造成重复时，回【需要确认：具体缺什么】停下等答复，不要编造个人信息提交，不要原地重试。');
     if (!allowHandoff) L.push('此任务没有浏览器接管入口，不要调用 handoff。若必须由用户本人完成验证码、扫码或本人支付确认，停止该操作并说明需要用户本人处理的具体事项。');
     const scheduleText = String(task.prompt || '') + ' ' + String(step.title || '');
     if (/(定时|准时|到点|每天|每周|\d{1,2}[:：]\d{2}|\d+分钟后|\d+小时后)/i.test(scheduleText)) {
@@ -395,7 +395,7 @@ function stepPrompt(task, steps, step, files, allowHandoff, developer, compact) 
     '【当前步骤】第 ' + (step.idx + 1) + ' 步：' + step.title];
   const bj = new Date(Date.now() + 8 * 3600000).toISOString().replace('T', ' ').slice(0, 19);
   L.push('【当前北京时间】' + bj + '。只做当前步骤，不要因为后面的步骤要等就在当前步骤里等。【准时做某件事】离目标时间不到 5 分钟：在浏览器里用 {"type":"wait_until","time":"HH:mm:ss"} 精确等到点，并把紧接着的发送动作放在同一次 browser 调用的 actions 里，到点立刻执行；离目标时间超过 5 分钟：这一步先结束，回【稍后继续：N秒】（N=剩余秒数减 60，系统会准时叫你回来），不要自己空等、不要反复查时间。已经过点就马上做。');
-  L.push('【授权】用户创建任务时已经明确要求做这件事，等于已授权。直接执行，不要回【需要确认】，也不要向用户提问（用户不在线，不会回答；上一次结果里如果有你提的问题，自己做合理决定并完成）。任务里没给具体内容（比如只说「发一篇作文」「发个问候」）：自己写一份合适的，不要停下来问。只有两种情况才回【需要确认：缺什么】：任务明确要用某个已有的文件 / 原文而你找不到；或无法判断上次是否已经发出（重做会重复发送 / 付款），查了实际结果也查不到。');
+  L.push('【授权】用户创建任务时已经明确要求做这件事，等于已授权。直接执行，不要为「要不要做」回【需要确认】。但缺只有用户能给的信息或决定（真实地址/本人确认/他自己的选择）时，回【需要确认：具体缺什么】停下来——系统会把问题发给用户，他的答复会写进任务说明再让你从断点续跑；不要编造个人信息/地址提交，也不要原地重试同一卡点。任务里没给具体内容（比如只说「发一篇作文」「发个问候」）：自己写一份合适的，不要停下来问。只有两种情况才回【需要确认：缺什么】：任务明确要用某个已有的文件 / 原文而你找不到；或无法判断上次是否已经发出（重做会重复发送 / 付款），查了实际结果也查不到。');
   if (policy.browser) L.push('【浏览器】这是后台任务，用户看不到浏览器画面。你调用 browser 时会自动载入用户保存的登录账号；同一个任务里窗口和页面会保留，再次调用时 url 留空就接着用当前页面。【遇到阻碍时像对话里一样自己想办法】页面没加载、按钮找不到、弹窗遮挡、登录态失效、操作没生效、搜不到结果等普通阻碍：不要求助用户，先换至少 3 种不同的办法（刷新、换入口或路径、换选择器或坐标、等待后重试、换关键词、换页面）都试过仍不行，才可以回【无法完成：原因】。只有这几类必须本人在场、你无法替代的事才请用户接管：扫码、短信验证码、需要本人确认的支付、以及平台的人机验证（自动处理失败后不要反复硬试同一个验证，先换别的路径继续做能做的部分，实在卡住再接管）。接管用 {"type":"handoff","message":"要用户做什么"}，不要索要密码；任务会停在「待确认」等他处理，交还后你再继续。' + (allowHandoff ? '' : '\n【这次没有浏览器接管入口】用户不能接管浏览器窗口，不要用 handoff 动作。遇到必须本人在场的事（扫码 / 短信验证码 / 本人确认的支付 / 人机验证）：先做别的能做的部分，实在卡住就回【需要确认：需要用户本人做什么】，用户会在聊天里看到这句话。'));
 
   const acts = readActions(step).filter((a) => a && a.tool); // 审计事件不是已执行工具，不得混入断点恢复提示
@@ -734,7 +734,8 @@ function createEngine({ store, runModel, now = Date.now, maxRunning = 3, perUser
           mk = { kind: '无法完成', arg: '文件尚未成功交付：发送工具没有成功记录。请检查生成文件是否存在，重新调用发送文件 / file_library_send；只有工具明确返回成功或真实附件已附上，才能标记完成。' };
           summary = clip(summary + '\n\n【交付验收未通过】文件没有成功发到用户，不能算完成。', 6000);
         }
-        if (mk && mk.kind === '需要确认') mk = { kind: '无法完成', arg: '你想问「' + clip(mk.arg || summary, 150) + '」。用户不会回答，这件事由你自己做合理决定并完成' };   // 没开「先问我」：永远不停下来问人，当作没做完，带着这句话让它自己决定重做
+        // 需要确认 = 执行员缺只有用户能给的信息/决定：停在 confirm 等用户答复，答复经 amend 进任务说明后从断点续跑。
+        // 以前这里改成「用户不会回答，自己决定」再原地重试：同一卡点问三遍、烧 59 万 token（2026-12-21 结账地址事故）。
         if (mk && mk.kind === '步骤完成') {
           await markProgress();
           await store.updateStep(id, cur.idx, { status: 'done', result: summary, atts: JSON.stringify(Array.isArray(out.atts) ? out.atts.slice(0, 20) : []) });
@@ -759,6 +760,15 @@ function createEngine({ store, runModel, now = Date.now, maxRunning = 3, perUser
         }
         const why = clip((mk && mk.arg) || summary || '模型没有给出完成标记', 300);
         const maxAttempts = maxAttemptsForStep(task, cur);
+        // 同一卡点、没有新信息（用户答复/页面变化）时重试只会复述同一问题：直接停在失败并把卡点报清，
+        // 用户在对话里答复后 amend 续跑（attempts 在 amend/resume 时清零）。这不是加次数上限，是重试必须带新信息。
+        const normWhy = (x) => String(x || '').replace(/[\s\p{P}]+/gu, '').slice(0, 120);
+        const prevWhy = normWhy(cur.result), curWhy = normWhy(summary + why);
+        if (prevWhy && curWhy && (prevWhy.includes(curWhy.slice(0, 60)) || curWhy.includes(prevWhy.slice(0, 60)))) {
+          await set({ status: 'failed', memo: '卡在同一处且没有新信息，先停下：' + why });
+          await store.log(id, '任务失败：同一卡点无新信息，不再原地重试：' + why);
+          return;
+        }
         if (!madeProgress && cur.attempts + 1 >= maxAttempts) { await set({ status: 'failed', memo: '第 ' + n + ' 步连续 ' + maxAttempts + ' 次没有新进展：' + why }); await store.log(id, '任务失败：连续无进展：' + why); }
         else { await set({ status: 'waiting', next_run_at: now() + 5000, memo: madeProgress ? '第 ' + n + ' 步已有实际进展，继续推进：' + why : '第 ' + n + ' 步未完成，稍后重试：' + why }); await store.log(id, madeProgress ? '第 ' + n + ' 步已有实际进展，继续推进' : '第 ' + n + ' 步未完成，稍后重试'); }
         return;
@@ -1060,7 +1070,7 @@ function createEngine({ store, runModel, now = Date.now, maxRunning = 3, perUser
      *  若当前浏览器会话仍存活则继续复用同一窗口 / 登录态。只有 input.restart=true 才清空计划。 */
     async amend(sub, id, input, session, host) {
       const t = await owned(sub, id);
-      if (!['queued', 'running', 'waiting', 'confirm', 'paused'].includes(t.status)) throw fail(409, '这个任务已经结束了，没法在中途修改');
+      if (!['queued', 'running', 'waiting', 'confirm', 'paused', 'failed'].includes(t.status)) throw fail(409, '这个任务已经结束了，没法在中途修改');   // failed 也能 amend：用户答复卡点后带着答复续跑，而不是只 resume 旧说明
       input = input || {};
       const text = String(input.prompt || '').trim(), note = String(input.note || '').trim();
       if (!text && !note) throw fail(400, '没有要修改的内容');
@@ -1075,7 +1085,7 @@ function createEngine({ store, runModel, now = Date.now, maxRunning = 3, perUser
       const patch = { prompt, rounds: 0, errors: 0, quick_resumes: 0, phase: '', memo: wasPaused ? '已按你的补充更新，保持暂停' : '已按你的补充更新，接着当前进度继续' };
       if (input.title) patch.title = clip(CORE_REDACT.redact(String(input.title)).replace(/\s+/g, ' '), 20);
       // 先停住旧执行；工具动作可能已生效，必须等它退出后再重置当前步骤状态。
-      await store.update(t.id, { status: 'paused' }, ['queued', 'running', 'waiting', 'confirm']);
+      await store.update(t.id, { status: 'paused' }, ['queued', 'running', 'waiting', 'confirm', 'failed']);
       const r = runners.get(t.id);
       // 只有正在运行且确有浏览器窗口的任务才保留本次 stop 产生的浏览器会话；
       // 已暂停/无窗口任务不留标记，避免误伤这次修改后的正常结束清理。
@@ -1091,8 +1101,10 @@ function createEngine({ store, runModel, now = Date.now, maxRunning = 3, perUser
         if (restart) {
           await store.clearSteps(t.id);
         } else if (active) {
-          // 保留 result / actions / attempts：当前步骤从断点续跑，stepPrompt 会先核对已执行的动作，避免重复发送/发布。
-          await store.updateStep(t.id, active.idx, { status: 'todo', approved: 0 });
+          await store.updateStep(t.id, active.idx, { status: 'todo', approved: 0, attempts: 0 });
+        } else {
+          const curStep = steps.find((x) => x.status !== 'done');
+          if (curStep) await store.updateStep(t.id, curStep.idx, { status: 'todo', approved: 0, attempts: 0 });   // 带新信息续跑：无进展计数清零
         }
         const nextStatus = wasPaused ? 'paused' : 'queued';
         await store.update(t.id, Object.assign({ status: nextStatus }, patch), ['paused']);
