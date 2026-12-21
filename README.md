@@ -31,6 +31,10 @@ node server.js                 # 仅作为非 root 的 www 用户运行；默认
 
 优化依据：ReAct（推理与行动交替，Yao et al., 2022, [arXiv:2210.03629](https://arxiv.org/abs/2210.03629)）、Reflexion（基于反馈的自我修正，Shinn et al., 2023, [arXiv:2303.11366](https://arxiv.org/abs/2303.11366)）、MemGPT（分层上下文/记忆管理，Packer et al., 2023, [arXiv:2310.08560](https://arxiv.org/abs/2310.08560)）、WebArena（浏览器任务评估，Zhou et al., 2023, [arXiv:2307.13854](https://arxiv.org/abs/2307.13854)）及 NIST AES-GCM 规范（[SP 800-38D](https://csrc.nist.gov/pubs/sp/800/38/d/final)）。引用用于说明设计依据，不代表本次已运行这些论文的完整基准。
 
+## 模型输入量化
+
+`node scripts/measure-context.js --demo` 可用给定的 35 工具 / 31.4k 工具字符 / 10.3k 系统字符构造可复现的合成样本（不是线上采样）。量化本地原始快照时，使用 `node scripts/measure-context.js --input request.json`，JSON 至少包含 `taskText`、`messages` 和未裁剪的 `tools`；脚本仅本地读取，不输出提示词内容。token 估算仅用于趋势比较，准确输入 token 以模型接口返回的 `usage.prompt_tokens` / `usage.input_tokens` 为准，图片 token 不计入字符估算。
+
 ## 数据安全声明（重要）
 
 Baili 是**自托管**软件：谁部署，谁就是运营者，数据都在运营者自己的服务器上。本项目没有

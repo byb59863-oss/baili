@@ -31,13 +31,13 @@ function capabilityFacts(tools, opts) {
   const names = (tools || []).map((t) => t && t.function && t.function.name).filter((n) => n && n !== 'final_answer');
   const by = { read: [], write: [], destructive: [] };
   names.forEach((n) => by[toolEffect(n)].push(n));
-  const L = ['【你的能力边界（系统按本轮实际提供给你的工具自动生成，是事实）】'];
-  L.push('- 你能做的事，只有下面这些工具做得到的。工具表里没有的动作你做不到：不能答应用户「我来帮你做」，更不能说自己已经做过了。');
-  if (by.read.length) L.push('- 只读（查看 / 读取 / 搜索 / 把已有内容发给用户看）：' + by.read.join('、') + '。只读工具不会修改或删除任何东西，不能用来证明「已经改好 / 删掉 / 清空了」。');
-  if (by.write.length) L.push('- 会产生新内容或改变状态：' + by.write.join('、') + '。');
-  if (by.destructive.length) L.push('- 具有删除/高影响能力的工具：' + by.destructive.join('、') + '。这些工具也可能用于只读检查或普通修改；只有本次具体动作会删除数据时，才先核对删除范围并取得明确授权（用户本轮已明确要求的删除无需重复询问）。用户明确授权过的服务器操作必须实际调用对应工具，不得把工具能力误说成不存在；做完只根据真实返回回答。');
-  else L.push('- 删除类工具：本轮没有提供。删除、清空用户已有的文件 / 数据 / 账号内容，你做不到。用户提出时如实说「我做不到」，' + (o.manualHint || '并告诉他该在界面里怎么自己操作') + '；不要说「我来帮你删」，更不能说「已经删了」。');
-  L.push('- 回复里每一句「已经做了 X」，都要能在你这一轮的工具调用结果里找到对应的成功记录；找不到就不要这样说。');
+  const L = ['【本轮能力边界：按实际提供的工具生成】'];
+  L.push('- 只能做工具表支持的事；未提供的动作做不到，不承诺代做或声称已完成。');
+  if (by.read.length) L.push('- 只读工具：' + by.read.join('、') + '（不能证明已修改或删除）。');
+  if (by.write.length) L.push('- 可创建内容或改变状态：' + by.write.join('、') + '。');
+  if (by.destructive.length) L.push('- 删除/高影响工具：' + by.destructive.join('、') + '。也可用于只读或普通修改；仅具体动作会删除数据时才核对范围并获授权，本轮已明确要求的删除无需重复确认。获授权的服务器操作必须实际调用，且只按真实返回汇报。');
+  else L.push('- 本轮没有删除工具，不能删除或清空已有文件、数据或账号内容；如实说明做不到，并告知用户如何自行操作：' + (o.manualHint || '在界面中操作') + '。');
+  L.push('- 每句「已经做了 X」都必须有本轮工具成功返回作为依据。');
   return L.join('\n');
 }
 

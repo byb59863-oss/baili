@@ -10,9 +10,9 @@ const def = (name) => ({ type: 'function', function: { name } });
 test('开发者能力事实承认 server_ops 可执行删除；普通用户没有 server_ops', () => {
   const dev = capabilities.capabilityFacts([def('server_ops')], {});
   const user = capabilities.capabilityFacts([def('file_library_list')], {});
-  assert.match(dev, /具有删除\/高影响能力的工具：server_ops/);
+  assert.match(dev, /删除\/高影响工具：server_ops/);
   assert.doesNotMatch(user, /server_ops/);
-  assert.match(user, /删除类工具：本轮没有提供/);
+  assert.match(user, /本轮没有删除工具/);
 });
 
 test('任务提示对开发者明确 root 能力与安全边界', () => {

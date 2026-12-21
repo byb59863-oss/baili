@@ -204,6 +204,18 @@ function compactHistory(messages, sessionId, opts) {
   const st = sessionId ? _getCompactState(sessionId) : null;
   const compactedSet = st ? st.compacted : _compacted;
   const protect = protectedReadMsgs(messages, o.readKeepFull != null ? o.readKeepFull : 6, toolMax);   // 最近几份读文件的返回原样保留
+  const seenToolResults = new Set();
+  for (let i = messages.length - 1; i >= 1; i--) {
+    const m = messages[i];
+    if (!m || m.role !== 'tool' || typeof m.content !== 'string' || m.content.length < 200) continue;
+    const key = String(m.name || '') + '\u0000' + m.content;
+    if (i < messages.length - keep && seenToolResults.has(key)) {
+      m.content = '（与后续同名工具的返回内容完全相同，详见后续结果。）';
+      compactedSet.add(m);
+    } else {
+      seenToolResults.add(key);
+    }
+  }
   for (let i = 1; i < messages.length - keep; i++) {
     const m = messages[i];
     if (!m || protect.has(m)) continue;

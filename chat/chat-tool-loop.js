@@ -210,7 +210,6 @@ function createChatToolLoop(env) {
     if (state.prevImage) facts.push('上一轮生成的图还在：generate_image 的 edit_last_image=true 可以接着它改。');
     if (facts.length) dynTools += '\n\n【当前图片状态】' + facts.join('');
     if (onlyBrowserImg) dynTools += '\n\n【本轮硬性规定（来自用户）】生图只能使用浏览器调用微软 AI（Copilot）；generate_image 这一轮不能用，用了会被系统拦下。需要视频首帧也先用微软 AI 出图。';
-    sysTools += '\n\n' + aegntAgentCore.capabilityFacts(tools, { manualHint: CHAT_MANUAL_HINT });   // 工具说明书基本稳定，留 system 作缓存前缀
     try { if (tools.some((t) => t.function.name === 'account_lookup') && ctx.owner && tools.some((t) => t.function.name === 'browser')) dynTools += require('../aegnt/aegnt-vault').section(String(ctx.owner)); } catch (_) { /* [P0] 故意忽略：保险库提示失败不影响系统提示构建 */ }   // 账号保险库：这个用户已存的站点列表（不含密码）+ 取用规则
     try { if (tools.some((t) => t.function.name === 'browser') && ctx.owner) dynTools += aegntBrowser.sentLedgerSection(String(ctx.owner)); } catch (_) { /* [P0] 故意忽略：发送账本获取失败不影响系统提示构建 */ }   // 发送账本：这个账号 6 小时内已发出的评论 / 回复（点「重试」/ 开新任务也看得到，不会重发）
     if (ctx._mem) { ctx._mem.deps = deps; ctx._mem.state = state; }
@@ -258,6 +257,7 @@ function createChatToolLoop(env) {
     const toolDefBaselineChars = JSON.stringify(tools).length;
     const deferred = TOOL_DEFER.apply(tools, [ctx.userText].concat(messages.slice(-6).map((m) => (typeof m.content === 'string' ? m.content.slice(0, 600) : ''))).join('\n'));
     if (deferred) dynTools += '\n\n【暂未加载的工具】' + deferred.names.join('、') + '：要用时先调用 load_tools 取回（它们仍属于你的能力范围）。';
+    sysTools += '\n\n' + aegntAgentCore.capabilityFacts(tools, { manualHint: CHAT_MANUAL_HINT });
     // 历史消息自带的图片不能在这里丢掉：近图追问时图挂在发图那条 user 消息上（data URL / https 才直发；
     // /chat-images/ 短链接由 server.js 转成 directImages 附到最后一条，这里跳过避免给模型无效地址）
     const msgs = [{ role: 'system', content: sysTools }].concat(messages.map((m) => {
@@ -389,15 +389,13 @@ function createChatToolLoop(env) {
           }
         }
       } catch (_) { /* [P0] 故意忽略：元认知检查失败不阻塞对话 */ }
-      if (Number.isFinite(STEPS_CAP) === false) {
-        aegntAgentCore.compactHistory(msgs, chatSid, {
-          keep: AGENT_POLICY.ABUNDANT_BUDGETS.compactKeepRich,
-          toolMax: AGENT_POLICY.ABUNDANT_BUDGETS.compactToolThresholdRich,
-          toolKeep: AGENT_POLICY.ABUNDANT_BUDGETS.compactToolKeepRich,
-          argMax: AGENT_POLICY.ABUNDANT_BUDGETS.compactArgThresholdRich,
-          readKeepFull: AGENT_POLICY.ABUNDANT_BUDGETS.readKeepFull,
-        });
-      }
+      aegntAgentCore.compactHistory(msgs, chatSid, {
+        keep: AGENT_POLICY.ABUNDANT_BUDGETS.compactKeepRich,
+        toolMax: AGENT_POLICY.ABUNDANT_BUDGETS.compactToolThresholdRich,
+        toolKeep: AGENT_POLICY.ABUNDANT_BUDGETS.compactToolKeepRich,
+        argMax: AGENT_POLICY.ABUNDANT_BUDGETS.compactArgThresholdRich,
+        readKeepFull: AGENT_POLICY.ABUNDANT_BUDGETS.readKeepFull,
+      });
       if (goal && !goal.achieved) {
         if (msgs.length > 60 + foldHead && GC.foldHistory(msgs, goal, state.steps, { head: foldHead })) console.log('[goal] 对话太长，已折叠旧历史');
         if (step > 1 && step % 12 === 0) msgs.push({ role: 'user', content: GC.reminder(goal, step) });
