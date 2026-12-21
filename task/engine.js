@@ -11,6 +11,7 @@ const AGENT_EVENT_LOG = require('../aegnt/agent-event-log');
 const CORE_REDACT = require('../core/redact');
 const { humanToolText } = require('../core/tool-progress');
 const { verifyResultClaim } = require('./result-evidence');
+const CREATIVE_FLOW = require('./creative-flow');
 function redactAuditText(value) {
   let text = CORE_REDACT.redact(AGENT_EVENT_LOG.redactText(String(value == null ? '' : value)));   // 含卡号/安全码/有效期邻近脱敏
   for (const [key, secret] of Object.entries(process.env)) {
@@ -359,7 +360,7 @@ function stepPrompt(task, steps, step, files, allowHandoff, developer, compact) 
       '用户原始任务：' + String(task.prompt || ''),
       task.goal ? '完成条件：' + String(task.goal) + '（满足即停，不要做原话之外的事，不要重复已成功的操作）' : '',
       steps.length > 1 ? '全部步骤：\n' + steps.map((s) => (s.idx + 1) + '. ' + s.title + (s.status === 'done' ? '（已完成）' : '')).join('\n') : '',
-      done.length ? '已完成步骤及结果：\n' + done.slice(-4).map((s) => '第 ' + (s.idx + 1) + ' 步：' + clip(s.result, 900)).join('\n') : '',
+      done.length ? '已完成步骤及结果：\n' + done.slice(-4).map((s) => '第 ' + (s.idx + 1) + ' 步：' + clip(s.result, CREATIVE_FLOW.isAssistantAuthoredExternalCreativeTask(task.prompt) ? 6000 : 900)).join('\n') : '',
       '【当前步骤】第 ' + (step.idx + 1) + ' 步：' + step.title,
       step.result ? '当前步骤此前的结果：' + clip(step.result, 1200) : '',
     ];
@@ -668,13 +669,16 @@ function createEngine({ store, runModel, now = Date.now, maxRunning = 3, perUser
     try {
       let steps = await store.steps(id);
       if (!steps.length) {
-        // [2026-12-05 按用户要求] 拆任务功能已删除：不再调用规划模型把任务拆成多步。
-        // 用户原话整体作为唯一步骤，执行时原样发给自有执行器，由它自己规划并一次做完；
-        // 引擎只保留状态记录、对外操作确认和完成验收。parsePlan / shapePlan 不再被调用。
-        const plan = [{ title: shortTitle(task.prompt), external: isExternal(task.prompt) }];
-        await set({ memo: '不拆步骤：原话直接交给执行器执行' });
+        const creativePlan = CREATIVE_FLOW.createSteps(task.prompt);
+        // Most requests remain one-step tasks. Content that must be authored by this
+        // agent and then sent to an external generator has an explicit data handoff.
+        const plan = creativePlan || [{ title: shortTitle(task.prompt), external: isExternal(task.prompt) }];
+        await set({ memo: creativePlan ? '先完成智能体自己的成品创作，再交给目标生成器执行' : '不拆步骤：原话直接交给执行器执行' });
         await store.addStep(id, 0, plan[0].title, plan[0].external);
-        await store.log(id, '不拆步骤：用户原话直接交给执行器一次执行');
+        if (creativePlan) {
+          await store.addStep(id, 1, plan[1].title, plan[1].external);
+          await store.log(id, '已建立内容创作与外部执行两阶段任务');
+        } else await store.log(id, '不拆步骤：用户原话直接交给执行器一次执行');
       }
       for (;;) {
         if (ctl.stop) return;
@@ -704,7 +708,28 @@ function createEngine({ store, runModel, now = Date.now, maxRunning = 3, perUser
         // 就再下载一遍（同一 APK 下三遍）。把成功动作（工具+参数+结果）明确写进提示，成功过的绝不重做。
         const doneActs = actions.filter((a) => a && a.tool && a.ok === true);
         const doneNote = doneActs.length ? '\n\n【已经成功做过的操作（不要重做）】\n' + doneActs.slice(-15).map((a) => '- ' + a.tool + ' ' + clip(a.args, 220) + (a.out ? ' → ' + clip(a.out, 160) : '')).join('\n') + '\n上面已成功的下载/发送/保存不要再做一遍；如果完成判据已经满足，直接回【步骤完成】，不要找别的事做。' : '';
-        const out = await call(task, ctl, { stepIdx: cur.idx, actions, prompt: (steps.length <= 1) ? (task.prompt + (allowHandoff ? '' : '\n\n【浏览器接管】此任务没有浏览器接管入口，不要调用 handoff。若必须由用户本人完成验证码、扫码或本人支付确认，回【需要确认：需要用户本人做什么】停靠等答复。') + (task.goal ? '\n\n【完成判据】' + task.goal : '') + doneNote + (cur.result ? '\n\n【这一步上次的结果】' + clip(cur.result, 1200) + '\n先核对实际状态，已经成功做完的不要重做；确认已完成就直接回完成标记。' : '') + '\n\n' + MARKER_HINT) : stepPrompt(task, steps, cur, files, allowHandoff, !!isDeveloper(task), true) });
+        const creativePlan = CREATIVE_FLOW.createSteps(task.prompt);
+        const creativeAuthoring = !!creativePlan && cur.idx === 0;
+        const normalStepPrompt = (steps.length <= 1)
+          ? task.prompt + (allowHandoff ? '' : '\n\n【浏览器接管】此任务没有浏览器接管入口，不要调用 handoff。若必须由用户本人完成验证码、扫码或本人支付确认，回【需要确认：需要用户本人做什么】停靠等答复。') + (task.goal ? '\n\n【完成判据】' + task.goal : '') + doneNote + (cur.result ? '\n\n【这一步上次的结果】' + clip(cur.result, 1200) + '\n先核对实际状态，已经成功做完的不要重做；确认已完成就直接回完成标记。' : '') + '\n\n' + MARKER_HINT
+          : stepPrompt(task, steps, cur, files, allowHandoff, !!isDeveloper(task), true);
+        const creativeExec = creativePlan && cur.idx === 1
+          ? CREATIVE_FLOW.executionInstruction(task.prompt, steps.find((s) => s.idx === 0 && s.status === 'done')?.result)
+          : '';
+        if (creativePlan && cur.idx === 1 && !creativeExec) {
+          await set({ status: 'failed', memo: '智能体未能保存有效的创作定稿；为避免把创作任务转交给目标生成器，已停止外部执行。' });
+          await store.log(id, '创作阶段缺少有效定稿，未向外部生成器提交任务');
+          return;
+        }
+        const out = await call(task, ctl, {
+          stepIdx: cur.idx, actions,
+          prompt: creativeAuthoring
+            ? CREATIVE_FLOW.authoringInstruction(task.prompt)
+            : creativeExec
+              ? creativeExec + '\n\n' + MARKER_HINT
+              : normalStepPrompt,
+          noTools: creativeAuthoring,
+        });
         rateStreak.delete(id);   // 这次模型调用成功了：限流计数清零
         if (ctl.stop) return;   // 暂停 / 停机：这一步保留为未完成，动作记录已经在库里
         for (const f of (out.files || [])) if (f && f.name && typeof f.content === 'string' && f.content.length < 4000000) {
