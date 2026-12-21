@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const agent = require('../aegnt/aegnt-agent');
+const K3 = require('../aegnt/three-kit');
 
 const page = (src) => '<!DOCTYPE html><html><head><meta charset="utf-8"></head><body>'
   + '<script src="' + src + '"></script><script>1</script></body></html>';
@@ -57,7 +58,7 @@ test('r187 全局包没带的类（RoomEnvironment 等 examples 模块）在静�
 });
 
 // [P5] 本体已内联（minify 后没有版本字面量）也不能把 OrbitControls / CapsuleGeometry 误拦
-test('r187 页面使用 THREE.OrbitControls / CapsuleGeometry 不被拦截（IIFE 包已内置；本体已内联时也一样）', () => {
+test('r187 页面使用 THREE.OrbitControls / CapsuleGeometry 不被拦截（IIFE 包已内置；本体已内联时也一样）', { skip: !K3.threeAvailable() }, () => {
   const K3 = require('../aegnt/three-kit');
   const head187 = '<!DOCTYPE html><html><head><meta charset="utf-8"><script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r187/three.min.js"></script>\n<!--KIT-->\n';
   const ok = K3.injectKit(head187 + '<script>const c = new THREE.OrbitControls(camera, renderer.domElement); const g = new THREE.CapsuleGeometry(1, 2, 8, 16);</script></head><body></body></html>');

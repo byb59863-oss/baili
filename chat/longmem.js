@@ -17,6 +17,7 @@ const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
 const crypto = require('crypto');
+const swallow = require('../core/swallow');
 
 let ROOT = '';
 const FILES = ['USER.md', 'MEMORY.md', 'PEOPLE.md'];
@@ -230,7 +231,7 @@ function writeState(owner, patch) {
 const dir = ensure(owner, false);
 if (!dir) return;
 const cur = readState(owner) || { sub: String(owner)};
-try { fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify(Object.assign(cur, patch)), 'utf8');} catch (_) { /* 状态写失败下次再整理 */}
+try { fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify(Object.assign(cur, patch)), 'utf8');} catch (e) { swallow('chat.longmem.writeState', e, { level: 'error' }); }
 }
 
 /* 已有记忆目录的账号 sub 列表（后台整理按这个扫，不假设开发者 UID 就是聊天账号） */

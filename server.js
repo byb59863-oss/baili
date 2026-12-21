@@ -1,3 +1,7 @@
+if (typeof process.getuid === 'function' && process.getuid() === 0) {
+  console.error('[startup] Refusing to run Baili as root; start it with the www user so data files keep the correct ownership.');
+  process.exit(1);
+}
 process.umask(0o077);
 require('./core/redact').wrapConsole();   // 日志边界脱敏：所有 console 输出先过 redact（卡号/安全码/有效期/密钥不明文进日志）
 const redactText = require('./core/redact').redact;
@@ -2021,7 +2025,7 @@ function mediaSigOk(name, url) {
 const MEDIA_DIR = path.join(DATA_DIR, 'downloads', 'media');
 const MEDIA_OWNERS_FILE = path.join(DATA_DIR, 'media-owners.json');
 let mediaOwners = {}; try { mediaOwners = JSON.parse(fs.readFileSync(MEDIA_OWNERS_FILE, 'utf8')) || {}; } catch (_) {}
-function noteMediaOwner(name) { try { const c = uk.ctx(); const uid = c && c.userKey ? String(c.userKey) : ''; if (uid && name) { mediaOwners[name] = uid; fs.writeFileSync(MEDIA_OWNERS_FILE + '.tmp', JSON.stringify(mediaOwners), { mode: 0o600 }); fs.renameSync(MEDIA_OWNERS_FILE + '.tmp', MEDIA_OWNERS_FILE); } } catch (_) {} }
+function noteMediaOwner(name) { try { const c = uk.ctx(); const uid = c && c.userKey ? String(c.userKey) : ''; if (uid && name) { mediaOwners[name] = uid; fs.writeFileSync(MEDIA_OWNERS_FILE + '.tmp', JSON.stringify(mediaOwners), { mode: 0o600 }); fs.renameSync(MEDIA_OWNERS_FILE + '.tmp', MEDIA_OWNERS_FILE); } } catch (e) { swallow('server.noteMediaOwner', e, { level: 'error' }); } }
 const mediaOwnerOk = (name, sess) => { const o = mediaOwners[name]; return !o || (sess && (String(sess.sub) === o || isDeveloperSession(sess))); };   // 无归属记录的旧文件放行，已记录的只签给本人/开发者
 const MEDIA_KEEP_MS = 7 * 24 * 3600 * 1000;
 function cleanMediaFiles() {
@@ -5048,7 +5052,7 @@ setTimeout(cleanChatImages, 60 * 1000).unref();
 setInterval(cleanChatImages, 24 * 3600 * 1000).unref();
 const TRACE_LOGS = new Map();   // id -> { owner, name, buf, exp }：执行日志导出的临时存放
 const mainHandler = async (req, res) => {
-  if (req.url === '/health' || req.url === '/healthz') { try { if (await require('./core/health').handle(req, res, { dbPing: () => dbStore.pool.query('SELECT 1'), dataDir: require('./core/datadir').DATA_DIR })) return; } catch (_) {} }
+  if (req.url === '/health' || req.url === '/healthz') { try { if (await require('./core/health').handle(req, res, { dbPing: () => dbStore.pool.query('SELECT 1'), dataDir: require('./core/datadir').DATA_DIR })) return; } catch (e) { swallow('server.health', e); } }
   res.__https = !!(req.socket && req.socket.encrypted) || String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'https';
   // 统一安全响应头（审计 SEC-10）。站点自己的页面会 iframe 自己（网页预览 / 文件库），所以用 SAMEORIGIN 而不是 DENY；
   // 各路由自己再设同名头（如下载接口的 CSP）会覆盖这里。反向代理已经加过的话这里是兜底，BAILI_SECURITY_HEADERS=0 可关闭。
@@ -6516,7 +6520,7 @@ gdstore.init({ http: axios, getToken: (o, force) => wenjian.gdAccessToken(o, for
   _resumeForeverJobs = resumeForeverJobs;
   setTimeout(() => { try { resumeForeverJobs(); } catch (e) { console.warn('[forever] 恢复出错：' + String((e && e.message) || e).slice(0, 200)); } }, 8000).unref();
   taskEngine.start();   // 数据库连上后读回没做完的任务
-  server.listen(PORT, '0.0.0.0', () => { console.log(`白莉聊天已启动：http://0.0.0.0:${PORT}（存储：${dbStore.mode === 'mysql' ? 'MySQL' : '文件'}）`); try { aegntBrowser.warm().catch(() => {}); } catch (_) { /* [P0] 故意忽略：浏览器预热失败不影响首次使用 */ }
+  server.listen(PORT, '127.0.0.1', () => { console.log(`白莉聊天已启动：http://127.0.0.1:${PORT}（存储：${dbStore.mode === 'mysql' ? 'MySQL' : '文件'}）`); try { aegntBrowser.warm().catch(() => {}); } catch (_) { /* [P0] 故意忽略：浏览器预热失败不影响首次使用 */ }
     try { require('./aegnt/ws-image').ensureImage(); } catch (e) { console.warn('[ws-image] ' + String((e && e.message) || e).slice(0, 200)); }
     // three.js 本体（r187 自建 IIFE 包）：启动时只检查本地文件在不在、合不合格（r187 没有官方单文件可下载，不再联网）。
     // 不可用时 3D 页面加载不了（页面里的 CDN 标签只是占位），所以这里明确告警。

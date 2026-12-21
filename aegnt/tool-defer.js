@@ -14,6 +14,8 @@ const DEFERRABLE = {
   media_special: ['语音、音乐等特殊媒体生成', /语音|配音|音乐|音频|歌|唱|朗读|数字人|tts|music|audio/i],
   douyin_login: ['抖音扫码登录', /抖音|douyin/i],
   set_avatar: ['换测试账号头像', /头像|avatar/i],
+  generate_image: ['生成或编辑图片', /图片|插画|插图|海报|封面|配图|生图|画图|画一|画个|picture|photo|poster|illustration/i],
+  run_code: ['运行代码或计算数据', /代码|脚本|运行|计算|数据|行情|回测|量化|股票|币安|binance|python|javascript|sql/i],
 };
 
 function loadDef(list) {

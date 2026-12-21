@@ -277,7 +277,7 @@ async function sniffDownload(job, dir, setProgress) {
       res.pipe(ws); ws.on('finish', () => resolve()); ws.on('error', reject);
     });
     const size2 = fs.statSync(target2).size;
-    if (size2 < 300 * 1024) { try { fs.rmSync(target2, { force: true }); } catch (_) {} throw new Error('页面直链下载到的文件只有 ' + human(size2) + '，不像正常视频，已丢弃。原链接已保留，说「继续下载」重试。'); }
+    if (size2 < 300 * 1024) { try { fs.rmSync(target2, { force: true }); } catch (e) { swallow('video.removeInvalidDownload', e); } throw new Error('页面直链下载到的文件只有 ' + human(size2) + '，不像正常视频，已丢弃。原链接已保留，说「继续下载」重试。'); }
     return { file: file2, size: size2, resolution: '', container: 'mp4', title: String(f.title || 'douyin').slice(0, 120) };
   }
   if (!f.detail) throw new Error('没有拿到这条视频的详情数据（可能被验证码/风控拦截）。请看聊天里的浏览器窗口：有验证码就手动完成，没登录就先登录抖音，然后说「继续下载」我用原链接接着下，不用重发链接。页面内容：' + (f.note || f.title || '空'));
@@ -457,6 +457,7 @@ function publicJob(j) {
 }
 
 async function start(args, owner, live) {
+  assertVideoUrl(args.url);
   const st = status();
   if (!st.installed) throw new Error('服务器还没安装 yt-dlp，不能下载视频。安装命令：' + INSTALL_HINT);
   if (!st.ffmpeg) throw new Error('服务器没有 ffmpeg，无法合并最高画质的音视频。安装：apt install -y ffmpeg');

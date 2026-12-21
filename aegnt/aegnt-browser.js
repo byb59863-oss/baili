@@ -2074,6 +2074,9 @@ function classifyBlocked(status, title, text) {
   return null;
 }
 function shotOwner() { const c = SEND_ALS.getStore(); return String((c && c.owner) || CUR_OWNER || 'anon'); }
+function shouldCaptureScreenshot(o) {
+  return !!(o && (o.requested || o.failed || o.challenge || (!o.pureFill && o.interacted)));
+}
 // label / kept：主动截的图（screenshot 动作、full_page）kept=true，会留着给 upload 用；每次调用自动拍的「最终状态」图只占一个位置
 async function takeShot(page, fullPage, label, kept) {
   let buf = await page.screenshot({ type: 'jpeg', quality: 60, fullPage: !!fullPage });
@@ -2702,7 +2705,7 @@ async function _runInner(args, opts) {
       const tShot = Date.now();
       // 各类图形 / 点选 / 滑块 CAPTCHA 都只截图并交由用户完成；绝不自动识别答案或代点。
       const finalChallenge = await detectHumanVerification(page);
-      const wantShot = pureFill ? (args.screenshot === true || out.ok === false || !!finalChallenge) : (args.screenshot !== false || !!finalChallenge);
+      const wantShot = shouldCaptureScreenshot({ pureFill, requested: args.screenshot === true, failed: out.ok === false, challenge: !!finalChallenge, interacted });
       if (wantShot && out.screenshots.length < 3) out.screenshots.push({ label: '最终状态', dataUrl: await takeShot(page, args.full_page, '最终状态', !!args.full_page) });
       if (finalChallenge) {
         out.captcha_visible = Object.assign({}, finalChallenge, { hint: '检测到网站人机验证，自动点击已暂停。请在浏览器窗口中按页面提示亲自完成验证，然后点击「交还」；完成后 Baili 才会继续后续操作。' });
@@ -2987,7 +2990,7 @@ async function toAvatarJpeg(dataUrl) {
 
 // 提前开好浏览器（默认开，AEGNT_BROWSER_PREWARM=0 关闭）。第一次用浏览器就不用等 Chrome 冷启动；没装浏览器 / 启动失败都静默忽略
 function warm() { if (!status().installed) return Promise.resolve(false); armIdle(); return getBrowser().then(() => true).catch(() => false); }
-if (process.env.AEGNT_BROWSER_PREWARM !== '0') { const t = setTimeout(() => { warm(); }, 4000); if (t.unref) t.unref(); }
+if (process.env.AEGNT_BROWSER_PREWARM !== '0' && !process.env.NODE_TEST_CONTEXT) { const t = setTimeout(() => { warm(); }, 4000); if (t.unref) t.unref(); }
 
 // ========== 【v2.5 新增】心跳探针 + 空闲页面释放 ==========
 
@@ -3039,4 +3042,4 @@ async function releaseIdlePages() {
   } catch (_) { /* [P0] 故意忽略：aegnt/aegnt-browser 辅助操作失败不影响主流程 */ }
 }
 
-module.exports = { _formFillInPage: formFillInPage, _lightStateInPage: lightStateInPage, classifyBlocked, shootViews, pauseLiveRender, _shots: SHOTS, _takeShot: takeShot, _phoneFill: phoneFill, _selectOption: selectOption, _doAction: (...x) => doAction(...x), _listElements: listElements, toAvatarJpeg, launchWithProfile, sniffViaLive, exportCookies, status, run, preopenLive, sentLedgerSection, _send: { SEND_ALS, sendGuard, sendMarkTyped, sendMarkClicked, sendMarkNav, sendState, pacerGate }, closeBrowser, warm, INSTALL_HINT, testAccount, probeAlive, releaseIdlePages };
+module.exports = { _formFillInPage: formFillInPage, _lightStateInPage: lightStateInPage, _shouldCaptureScreenshot: shouldCaptureScreenshot, classifyBlocked, shootViews, pauseLiveRender, _shots: SHOTS, _takeShot: takeShot, _phoneFill: phoneFill, _selectOption: selectOption, _doAction: (...x) => doAction(...x), _listElements: listElements, toAvatarJpeg, launchWithProfile, sniffViaLive, exportCookies, status, run, preopenLive, sentLedgerSection, _send: { SEND_ALS, sendGuard, sendMarkTyped, sendMarkClicked, sendMarkNav, sendState, pacerGate }, closeBrowser, warm, INSTALL_HINT, testAccount, probeAlive, releaseIdlePages };

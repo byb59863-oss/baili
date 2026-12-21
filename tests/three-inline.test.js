@@ -90,11 +90,15 @@ function fakeBundle(rev, exportsList) {
 }
 const ALL = ['OrbitControls', 'CapsuleGeometry', 'WebGLRenderer', 'GLTFExporter', 'RoundedBoxGeometry', 'mergeGeometries'];
 
-test('three-vendor：校验（真实 r187 包合格；错误页 / 太小 / 版本不对 / 缺导出 / 执行报错都拒绝）', () => {
+test('three-vendor：校验（仓库真实 r187 包合格）', { skip: !K.threeAvailable() }, () => {
   const V = require('../aegnt/three-vendor');
   const real = fs.readFileSync(require('../aegnt/three-kit').THREE_VENDOR_PATH());
   assert.equal(V.validateThreeBuffer(real).ok, true, '仓库里的 r187 IIFE 包必须通过校验');
   assert.equal(V.probeThree(real.toString('utf8')).revision, '187');
+});
+
+test('three-vendor：校验（错误页 / 太小 / 版本不对 / 缺导出 / 执行报错都拒绝）', () => {
+  const V = require('../aegnt/three-vendor');
   assert.equal(V.validateThreeBuffer(fakeBundle('187', ALL)).ok, true);
   const r128 = V.validateThreeBuffer(fakeBundle('128', ALL));
   assert.equal(r128.ok, false); assert.match(r128.reason, /r128/);

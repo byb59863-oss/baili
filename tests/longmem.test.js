@@ -10,11 +10,10 @@ const mainchat = require('../chat/mainchat');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'longmem-'));
 longmem.init(tmp);
 
-test('开发者账号种子记忆 + 注入块稳定', () => {
+test('开源版不内置个人种子记忆 + 注入块稳定', () => {
   const b1 = longmem.promptBlock('dev-sub', true);
-  assert.match(b1, /14 点左右睡觉/);
-  assert.match(b1, /确认关卡/);
-  assert.match(b1, /pitchOffset=1/);
+  assert.match(b1, /目前还没有存下条目/);
+  assert.doesNotMatch(b1, /14 点左右睡觉|确认关卡|pitchOffset=1/);
   const b2 = longmem.promptBlock('dev-sub', true);
   assert.strictEqual(b1, b2);   // 文件没变逐字稳定（前缀缓存）
 });
@@ -37,6 +36,7 @@ test('memory_save 去重 + 纠正旧条目', async () => {
 });
 
 test('memory_search 搜记忆 + 历史对话', async () => {
+  await longmem.save('dev-sub', { section: 'Facts', file: 'USER', text: '通常 14 点左右睡觉' }, { developer: true });
   const out = await longmem.search('dev-sub', '睡觉', { developer: true, historySearch: async () => ['用户：我昨晚没睡好'] });
   assert.match(out, /14 点左右睡觉/);
   assert.match(out, /\[历史对话\]/);

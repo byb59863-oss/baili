@@ -66,10 +66,23 @@ test('工具裁剪：提到才给，没提到的可用 load_tools 取回', () =>
   assert.match(d.load({ names: ['nope'] }, offered), /"ok":false/);
 });
 
+test('工具按需加载：普通问答延迟图片与代码执行工具，但可按需取回', () => {
+  const tools = ['browser', 'generate_image', 'run_code'].map(def);
+  const d = D.apply(tools, '你好');
+  assert.deepStrictEqual(tools.map((t) => t.function.name), ['browser', 'load_tools']);
+  const offered = new Set(tools.map((t) => t.function.name));
+  assert.match(d.load({ names: ['generate_image', 'run_code'] }, offered), /"ok":true/);
+  assert.ok(offered.has('generate_image') && offered.has('run_code'));
+});
+
 test('输入组成统计', () => {
   const s = C.measure([{ role: 'system', content: 'ab' }, { role: 'tool', name: 'browser', content: 'abcd' }, { role: 'user', content: [{ type: 'image_url' }] }], [def('a')]);
   assert.deepStrictEqual([s.system, s.toolResults, s.browserResults, s.images, s.toolCount], [2, 4, 4, 1, 1]);
   assert.match(C.line(1, s, { prompt_tokens: 66000 }), /接口输入 66\.0k token/);
+  const wide = [def('a'), def('b')];
+  const measured = C.measure([], wide.slice(0, 1), { toolDefBaselineChars: JSON.stringify(wide).length });
+  assert.equal(measured.toolDefSavedChars, JSON.stringify(wide).length - JSON.stringify(wide.slice(0, 1)).length);
+  assert.match(C.line(1, measured), /按需加载前少/);
 });
 
 test('聊天循环：load_tools 后能调用取回的工具；收尾不再请模型核对员；每轮有 [ctx] 记录', async () => {

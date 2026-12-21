@@ -48,7 +48,7 @@ function createChatToolLoop(env) {
   const apiCard = env.apiCard || null;   // 「我的 API」卡片工具 api_card（见 chat/apicard.js）；没传就没有
   const cards = env.cards || null;   // 聊天卡片工具 chat_card（见 chat/cards.js）：AI 自己做带按钮的卡片；没传就没有
   // 一次请求发给模型的上下文上限（字数）。超过就先压缩最旧的内容再发（见 aegnt-agent.js fitContextBudget）。可用环境变量 CHAT_CONTEXT_CHARS 调。
-  const CHAT_CONTEXT_CHARS = Math.max(60000, Number(process.env.CHAT_CONTEXT_CHARS) || AGENT_POLICY.ABUNDANT_BUDGETS.contextChars);
+  const CHAT_CONTEXT_CHARS = Math.max(60000, Number(process.env.CHAT_CONTEXT_CHARS) || 90000);
   // 模型接口因为「上下文 / 输入太长」拒绝了这次请求：压缩后重试，而不是直接把「发送错误」丢给用户
   const isContextOverflow = (e) => /context.?(length|window)|maximum context|too long|prompt.{0,12}(exceed|too)|exceed.{0,20}(context|token|length)|input.{0,12}too (long|large)|上下文.{0,12}(超|长|限)|输入.{0,8}(过长|太长|超出)/i.test(String(errMsg(e) || ''));
   // convmem.init 是 async：这里不阻塞工厂创建，但必须 .catch，避免未处理的 Promise rejection；server.js 启动时会再 await 同一个初始化 promise
@@ -218,7 +218,7 @@ function createChatToolLoop(env) {
     const _prevCtx = messages.slice(-7, -1).map((m) => String(typeof m.content === 'string' ? m.content : '').slice(0, 400)).join('\n');
     const _prevUser = messages.slice(-7, -1).filter((m) => m && m.role === 'user').map((m) => String(typeof m.content === 'string' ? m.content : '').slice(0, 400)).join('\n');
     const _toolNames = tools.map((t) => t.function.name);
-    if (tools.some((t) => t.function.name === 'browser') && BROWSER_TALK_RE.test(String(ctx.userText || '')) && !(ctx.owner && aegntLive.byOwner(String(ctx.owner)))) {
+    if (!process.env.NODE_TEST_CONTEXT && tools.some((t) => t.function.name === 'browser') && BROWSER_TALK_RE.test(String(ctx.userText || '')) && !(ctx.owner && aegntLive.byOwner(String(ctx.owner)))) {
       try { aegntBrowser.warm().catch(() => {}); } catch (_) { /* [P0] 故意忽略：浏览器预热失败不影响模型推理 */ }
     }
     const _goalP = ctx.noGoal ? Promise.resolve(null) : GC.extract({ prompt: ctx.userText, previousContext: _prevCtx, prevUser: _prevUser, resume: !!ctx.resume }, { chatOnce: aegntAgentCore.chatOnce, deps, modelKey: key, roleModelKey: aegntAgentCore.roleModelKey }).catch((e) => { console.warn('[goal] 出错，已放行：' + errMsg(e).slice(0, 100)); return null; });
@@ -255,7 +255,8 @@ function createChatToolLoop(env) {
       }
     } catch (e) { console.warn('[planner] 聊天规划失败，直接执行：' + errMsg(e).slice(0, 120)); }
     // 按任务裁剪工具（目标任务 / 断点续做不裁）；员工用的 teamTools 在上面已经复制，不受影响
-    const deferred = (!goal && !ctx.resume) ? TOOL_DEFER.apply(tools, [ctx.userText].concat(messages.slice(-6).map((m) => (typeof m.content === 'string' ? m.content.slice(0, 600) : ''))).join('\n')) : null;
+    const toolDefBaselineChars = JSON.stringify(tools).length;
+    const deferred = TOOL_DEFER.apply(tools, [ctx.userText].concat(messages.slice(-6).map((m) => (typeof m.content === 'string' ? m.content.slice(0, 600) : ''))).join('\n'));
     if (deferred) dynTools += '\n\n【暂未加载的工具】' + deferred.names.join('、') + '：要用时先调用 load_tools 取回（它们仍属于你的能力范围）。';
     // 历史消息自带的图片不能在这里丢掉：近图追问时图挂在发图那条 user 消息上（data URL / https 才直发；
     // /chat-images/ 短链接由 server.js 转成 directImages 附到最后一条，这里跳过避免给模型无效地址）
@@ -428,7 +429,7 @@ function createChatToolLoop(env) {
         const _after = aegntAgentCore.fitContextBudget(msgs, _lim, { keep: AGENT_POLICY.ABUNDANT_BUDGETS.compactKeepRich, readKeepFull: AGENT_POLICY.ABUNDANT_BUDGETS.readKeepFull });
         if (_after < _before) console.log('[budget] 上下文 ' + _before + ' → ' + _after + ' 字，已压缩较早的内容（预算 ' + _lim + '）');
       }
-      const _ctxS = CTXSTATS.enabled() ? CTXSTATS.measure(msgs, lastStep ? undefined : tools) : null;
+      const _ctxS = CTXSTATS.enabled() ? CTXSTATS.measure(msgs, lastStep ? undefined : tools, { toolDefBaselineChars: lastStep ? 0 : toolDefBaselineChars }) : null;
       try { r = await callToolModel(deps, key, msgs, tools, effortNow, maxTokens, lastStep, _copts); clearInterval(_hb); flushDelta(); if (goal) goal.modelFails = 0; upRetries = 0; if (r && Array.isArray(r.switches)) r.switches.forEach((sw) => { try { ctx.emit('note', { text: '模型切换：' + sw.text }); } catch (_) { /* 推送失败不影响任务 */ } }); }
       catch (e) {
         clearInterval(_hb);
