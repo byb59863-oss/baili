@@ -126,6 +126,7 @@ function classifyVideoUrl(raw) {
   const pathName = u.pathname || '/';
   if (MEDIA_EXT.test(pathName)) return { ok: true, kind: 'media', host };
   if (LOGIN_PATH.test(pathName)) return { ok: false, kind: 'login_page', host, reason: '这是登录页，不是视频页' };
+  if (/(^|\/)(search|results|query)(\/|$)/i.test(pathName) || /(^|\.)(bing|google|baidu|sogou|duckduckgo)\./i.test(host)) return { ok: false, kind: 'search_page', host, reason: '这是搜索结果页，不是具体视频页' };
   if (pathName === '/' || pathName === '') return { ok: false, kind: 'homepage', host, reason: '这是站点首页，不是视频页' };
   for (const [hostRe, pathRe] of VIDEO_SITES) {
     if (hostRe.test(host)) {

@@ -118,12 +118,18 @@ function similarity(a, b) {
   const A = grams(x), B = grams(y); let n = 0; for (const g of A) if (B.has(g)) n++;
   return n / (A.size + B.size - n);
 }
-function findActiveDuplicate(title, list, conv) {
+function originalOf(prompt) {
+  const m = String(prompt || '').match(/【用户原话】([\s\S]*?)(?:\n【以上原话为准|\n【对话原文】|$)/);
+  return (m ? m[1] : String(prompt || '')).replace(/\s+/g, ' ').trim();
+}
+function findActiveDuplicate(title, list, conv, prompt) {
   const key = String(title || '').replace(/\s+/g, ' ').trim();
-  if (!key) return null;
+  const orig = originalOf(prompt);
+  if (!key && !orig) return null;
   const c = conv ? String(conv).slice(0, 64) : '';
   return (Array.isArray(list) ? list : []).find((t) => t && ACTIVE.includes(t.status) && (!c || !t.conv || String(t.conv) === c)
-    && (String(t.title || '').replace(/\s+/g, ' ').trim() === key || similarity(t.title, key) >= 0.5)) || null;
+    && ((key && (String(t.title || '').replace(/\s+/g, ' ').trim() === key || similarity(t.title, key) >= 0.5))
+      || (orig && originalOf(t.prompt) === orig))) || null;
 }
 
 /** 纯确认语（同意 / 继续 / 好 / 去吧 / 做）：永远不是新任务 */
@@ -196,7 +202,7 @@ function gateSpawns(ex, ctx) {
     if (mineActive.length && (REFERS_EXISTING_RE.test(String(sp.title || '').trim()) || REFERS_EXISTING_RE.test(String(sp.prompt || '').trim()) || (REFERS_ANY_RE.test(head) && /继续|接着/.test(head)))) { out.dropped.push('refers:' + head.trim().slice(0, 30)); continue; }
     if (user && fixSiteMismatch(sp, user)) { out.dropped.push('site-fixed:' + String(sp.title || '').slice(0, 30)); if (ex.text) ex.text = ex.text.replace(/小红书/g, 'X'); }
     const t = sp.title || String(sp.prompt || '').slice(0, 30);
-    if (findActiveDuplicate(t, mine, conv) || kept.some((k) => similarity(k.title || String(k.prompt).slice(0, 30), t) >= 0.5)) { out.dropped.push('similar:' + t.slice(0, 30)); continue; }
+    if (findActiveDuplicate(t, mine, conv, sp.prompt) || kept.some((k) => similarity(k.title || String(k.prompt).slice(0, 30), t) >= 0.5 || (originalOf(k.prompt) && originalOf(k.prompt) === originalOf(sp.prompt)))) { out.dropped.push('similar:' + t.slice(0, 30)); continue; }
     kept.push(sp);
   }
   ex.spawn.length = 0; kept.forEach((k) => ex.spawn.push(k));

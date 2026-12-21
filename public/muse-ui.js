@@ -19,12 +19,13 @@
   const strip = document.createElement('div');
   strip.id = 'museStrip';
   const css = document.createElement('style');
-  css.textContent = '#museStrip{position:absolute;z-index:5;top:calc(27px + env(safe-area-inset-top));left:104px;right:104px;display:none;justify-content:center;pointer-events:auto;cursor:pointer;-webkit-tap-highlight-color:transparent}'
+  css.textContent = '#museStrip{position:absolute;z-index:5;top:calc(27px + env(safe-area-inset-top));left:96px;right:52px;display:none;justify-content:center;pointer-events:auto;cursor:pointer;-webkit-tap-highlight-color:transparent}'
     + '#museStrip .mp{display:flex;align-items:center;gap:8px;width:100%;max-width:420px;min-width:0;height:32px;padding:0 12px;border-radius:16px;font-size:12.5px;line-height:1;color:#444;background:rgba(0,0,0,.055);animation:museIn .35s ease}'
     + '#museStrip .mp i{flex:none;width:7px;height:7px;border-radius:50%;background:#16a34a;animation:museDot 1.4s ease-in-out infinite}'
     + '#museStrip .mp.w i{background:#d4a017;animation:none}#museStrip .mp.c i{background:#e11d48;animation:none}'
-    + '#museStrip .mp b{font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:0 1 auto}'
-    + '#museStrip .mp em{flex:none;font-style:normal;color:#888;white-space:nowrap}'
+    + '#museStrip .mp b{font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1 1 auto}'
+    + '#museStrip .mp em{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;font-style:normal;color:#888;white-space:nowrap}'
+    + '@media (max-width:480px){#museStrip{left:88px;right:44px}#museStrip .mp{gap:6px;padding:0 10px}#museStrip .mp em{display:none}}'
     + '#museStrip .mp u{flex:none;margin-left:auto;padding-left:6px;text-decoration:none;color:#16a34a;font-weight:600;white-space:nowrap;font-variant-numeric:tabular-nums}'
     + '@keyframes museDot{0%,100%{opacity:.35;transform:scale(.8)}50%{opacity:1;transform:scale(1.15)}}'
     + '@keyframes museIn{from{opacity:0;transform:translateY(-3px)}to{opacity:1;transform:none}}'

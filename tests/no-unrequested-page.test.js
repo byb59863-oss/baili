@@ -1,0 +1,10 @@
+const test=require("node:test");const assert=require("node:assert/strict");
+const {requestText,pageArtifact,relevantPolicies}=require("../task/task-shape");
+const {classifyVideoUrl}=require("../aegnt/aegnt-video");
+const {findActiveDuplicate,gateSpawns}=require("../chat/front-agent");
+const prompt="【用户原话】帮我搜索汉服穿搭视频，展示搜索结果。\n【以上原话为准。下面是对话员的补充整理】把搜索结果整理成一个本地 HTML 页面发给用户\n【对话原文】用户：做个网页";
+test("supplement cannot expand deliverable",()=>{assert.equal(requestText(prompt),"帮我搜索汉服穿搭视频，展示搜索结果。");assert.equal(pageArtifact(prompt),false);});
+test("explicit page request allowed",()=>{assert.equal(pageArtifact("帮我做个汉服展示网页"),true);assert.equal(pageArtifact("做个小游戏"),true);});
+test("bing video search is not downloadable",()=>{assert.equal(classifyVideoUrl("https://www.bing.com/videos/search?q=x").ok,false);assert.equal(classifyVideoUrl("https://www.bilibili.com/video/BV1xx").ok,true);});
+test("duplicate by original despite different title",()=>{const list=[{id:"1",title:"在必应执行指令",status:"running",conv:"main",prompt}];assert.ok(findActiveDuplicate("搜索汉服穿搭视频",list,"main",prompt));});
+test("muse strip layout guards",()=>{const s=require("fs").readFileSync(__dirname+"/../public/muse-ui.js","utf8");assert.match(s,/max-width:480px/);assert.match(s,/\.mp em\{flex:0 1 auto;min-width:0;overflow:hidden/);});

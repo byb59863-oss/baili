@@ -23,9 +23,17 @@ const SERVER_RESOURCE_RE = /(服务器|主机|项目目录|项目文件|项目�
 
 function requestText(task) {
   const raw = typeof task === 'string' ? task : String((task && task.prompt) || '');
-  // Conversation history is useful to the executor, but not a reliable signal
-  // for the shape of the user's actual task.
-  return raw.split(/【对话背景\s*[：:]/, 1)[0].trim();
+  // Only the user's own words define the task shape/deliverable. The front
+  // agent's supplement and conversation history must not expand scope
+  // (2026-12-21: supplement invented an HTML page for a search task).
+  const m = raw.match(/【用户原话】([\s\S]*?)(?:\n【以上原话为准|\n【对话原文】|\n【对话背景|$)/);
+  if (m) return m[1].trim();
+  return raw.split(/【对话原文】|【对话背景\s*[：:]/, 1)[0].trim();
+}
+
+const PAGE_ARTIFACT_RE = /网页|网站|落地页|展示页|官网|作品集|小游戏|游戏|可视化|html|页面(?!上|里|中)|做个[^，。]{0,12}(?:页|站|应用|工具|游戏)|制作[^，。]{0,12}(?:页|站|应用|工具|游戏)|生成[^，。]{0,12}(?:页|站|应用|工具|游戏)/i;
+function pageArtifact(task) {
+  return PAGE_ARTIFACT_RE.test(requestText(task)) || EXISTING_PAGE_RE.test(requestText(task));
 }
 
 function countActions(text) {
@@ -74,4 +82,4 @@ function relevantPolicies(task, stepTitle, developer) {
   return { browser, fileDelivery, artifact, existingPage, serverOps, serverCleanup };
 }
 
-module.exports = { classifyTask, countActions, requestText, relevantPolicies };
+module.exports = { classifyTask, countActions, requestText, relevantPolicies, pageArtifact };

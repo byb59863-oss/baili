@@ -22,6 +22,7 @@ const TRACE = require('../core/trace');
 const { humanToolText } = require('../core/tool-progress');
 const TOOL_RESULT = require('../core/tool-result');
 const PAGE_GATE = require('../chat/page-regen-gate');
+const TASK_SHAPE = require('../task/task-shape');
 const VERIFY = require('../core/verification');
 const MEDIA_PROMPT = require('./media-prompt');   // 生图/生视频提示词：硬性要求由代码保证，模型负责把画面写具体
 const HTML_DESIGN = require('./html-design');
@@ -2655,7 +2656,9 @@ function buildTools(deps, taskText, attachments, banned, opts) {
   const effBanned0 = forceModel ? new Set([...(banned || []), 'generate_html_page', 'generate_view']) : banned;
   // 3D 物体任务里，generate_image 只会出一张图、不是模型，用户没要图时不给它（之前规格连续失败后模型会退回生图）。
   const wantsPicture = IMAGE_WANT_RE.test(String(taskText || ''));
-  const effBanned = (is3dTask && !wantsPicture) ? new Set([...(effBanned0 || []), 'generate_image']) : effBanned0;
+  const effBanned1 = (is3dTask && !wantsPicture) ? new Set([...(effBanned0 || []), 'generate_image']) : effBanned0;
+  // 网页产物工具只在用户原话要网页/游戏/应用时提供；搜索/展示类任务不给，防执行员自作主张做页面
+  const effBanned = TASK_SHAPE.pageArtifact(taskText) ? effBanned1 : new Set([...(effBanned1 || []), 'generate_html_page', 'edit_html_page', 'generate_view']);
   const ck = _toolCacheKey(deps, effBanned, attachments, !!(opts && opts.developer)) + '|r3:' + (is3dTask ? 1 : 0) + (giveUp ? 1 : 0) + (specOffered ? 1 : 0);   // 路由结果也进缓存键：同一批工具在 3D / 非 3D 请求下列表不同
   const _relSig = [/量化|回测|K线|股票|行情|比特币/i,/抖音/,/视频|动画/,/音频|转码|字幕|配音|剪辑/,/造.*工具|修.*工具/,/api|接口|key|额度/i,/控制台|重启服务|日志|进程/,/手机|短信|电话|闹钟/,/账号|密码|登录|注册/,/下载.*视频/,/头像/].map((r)=>r.test(String(taskText||''))?1:0).join('');
   const cached = _toolCache.get(ck + '|rel:' + _relSig + ':' + '');
@@ -3584,6 +3587,9 @@ async function executeToolInner(deps, modelKey, name, args, taskPrompt, emit, st
   }
   if (name === 'media_special') {
     return withMs(mediaSpecialTool(deps, args, state), 14 * 60 * 1000, '专用媒体模型');
+  }
+  if ((name === 'generate_view' || name === 'generate_html_page' || name === 'edit_html_page') && !TASK_SHAPE.pageArtifact(taskPrompt)) {
+    throw new Error('用户没有要求做网页，不能生成页面。按用户原话完成任务：搜索/展示类就把结果页留在浏览器并汇报要点，不要做成 HTML 页面。');
   }
   if ((name === 'generate_view' || name === 'generate_html_page') && DATA_TASK_RE.test(taskPrompt) && !realDataOf(state)) {
     throw new Error('还没有拿到任何真实数据，不能生成页面（否则内容会被模型编造）。先用 run_code 抓数据：新闻可用 ctx.fetchPublicPage 抓 Google News RSS（https://news.google.com/rss?hl=zh-CN&gl=CN&ceid=CN:zh-Hans）并解析 item 的 title/link/pubDate；拿到后再生成页面。');
